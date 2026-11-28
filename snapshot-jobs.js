@@ -257,8 +257,13 @@ async function snapshotTandaDay(db, shopSlug, dateStr, isBackfill) {
 
   const tx = db.transaction(() => {
     db.prepare("DELETE FROM tanda_shifts WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
+    // OR IGNORE: Tanda can give two distinct shift records (different shift
+    // ids) for the same person starting at the exact same timestamp — e.g.
+    // an edited shift alongside the one it replaced (confirmed in the wild:
+    // Highpoint, 25 Nov). Rather than let one real collision abort the
+    // whole day's save, keep the first one seen and skip the rest.
     const insertShift = db.prepare(
-      `INSERT INTO tanda_shifts
+      `INSERT OR IGNORE INTO tanda_shifts
          (shop_slug, date, tanda_user_id, user_name, start_ts, finish_ts, hours, break_minutes, cost_cents, cost_source, status, no_clock_out)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
