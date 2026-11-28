@@ -267,7 +267,12 @@ async function snapshotTandaDay(db, shopSlug, dateStr, isBackfill) {
          (shop_slug, date, tanda_user_id, user_name, start_ts, finish_ts, hours, break_minutes, cost_cents, cost_source, status, no_clock_out)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
-    for (const s of shiftRows) {
+    // If two shifts collide on the same (user, start) key, a real completed
+    // shift must win the OR IGNORE over a no-clock-out placeholder for the
+    // same slot (confirmed in the wild: Highpoint, Selma Markmann, 25 Nov —
+    // the placeholder was saved and the real shift silently dropped).
+    const orderedShiftRows = [...shiftRows].sort((a, b) => a.noClockOut - b.noClockOut);
+    for (const s of orderedShiftRows) {
       insertShift.run(shopSlug, dateStr, s.userId, s.userName, s.start, s.finish, s.hours, s.breakMinutes, s.costCents, s.costSource, s.status, s.noClockOut);
     }
 
