@@ -26,6 +26,10 @@ const {
   melbourneDayRangeUtc,
   summarizeSquareOrders,
   fetchLabourDataForShops,
+  fetchTandaDepartmentIds,
+  fetchTandaShifts,
+  fetchTandaUsers,
+  fetchTandaSchedules,
   formatLabourPart,
   buildCashSearchPart,
   formatCashPart,
@@ -723,6 +727,139 @@ async function searchLabour({ shops, start, end, groupBy, employeeId, employeeId
   return [...header, "", text, paginationFooter(p), ...costLines, ...missingLines].join("\n");
 }
 
+// Who was on shift at a given Melbourne-local date+time — a past day reads
+// the saved snapshot (excluding no-clock-out shifts, since without a finish
+// time there's no way to know if they were still on at that moment); today
+// is always live, raw Tanda shift data (not fetchLabourDataForShops, which
+// only gives totals), since an in-progress shift (finish null) still counts
+// as "on" right now.
+async function getStaffOnShift({ date, time, shops }) {
+  if (!DATE_RE.test(date)) return "Invalid date — use YYYY-MM-DD.";
+  if (!/^\d{2}:\d{2}$/.test(time || "")) return "Invalid time — use HH:MM, 24-hour, Melbourne local.";
+  const resolvedShops = resolveShops(shops);
+  const todayStr = todayMelbourneStr();
+  if (date > todayStr) return "That's a future date — nothing to report yet.";
+
+  const [hh, mm] = time.split(":").map(Number);
+  const { startUtc } = melbourneDayRangeUtc(date);
+  const targetTs = Math.floor(startUtc.getTime() / 1000) + hh * 3600 + mm * 60;
+
+  const onShift = [];
+  const lines = [`WHO WAS ON SHIFT — ${date} ${time} (Melbourne time)`, ""];
+
+  if (date < todayStr) {
+    const reportingShops = resolvedShops.map(toReportingSlug);
+    for (const r of readTandaShiftsSaved(db, reportingShops, date, date)) {
+      if (r.no_clock_out) continue;
+      if (r.start_ts <= targetTs && targetTs < r.finish_ts) {
+        onShift.push({ name: r.user_name, shop: fromReportingSlug(r.shop_slug), start: r.start_ts, finish: r.finish_ts });
+      }
+    }
+  } else {
+    for (const orderingSlug of resolvedShops) {
+      const reportingSlug = toReportingSlug(orderingSlug);
+      const config = SHOP_INTEGRATIONS[reportingSlug];
+      if (!config) continue;
+      try {
+        const [deptIds, shifts, users] = await Promise.all([
+          fetchTandaDepartmentIds(config.tandaLocationId),
+          fetchTandaShifts(date),
+          fetchTandaUsers(),
+        ]);
+        const userNames = {};
+        users.forEach((u) => (userNames[u.id] = (u.name || "").trim() || `Employee #${u.id}`));
+        for (const s of shifts) {
+          if (!deptIds.has(s.department_id) || !s.start) continue;
+          if (s.start <= targetTs && (!s.finish || targetTs < s.finish)) {
+            onShift.push({ name: userNames[s.user_id], shop: orderingSlug, start: s.start, finish: s.finish });
+          }
+        }
+      } catch (err) {
+        lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: ${err.message})`);
+      }
+    }
+  }
+
+  if (onShift.length === 0) {
+    lines.push("Nobody found on shift at that time (a shift with no clock-out that day is excluded here, since it's not known if they were still on).");
+  } else {
+    for (const s of onShift) {
+      lines.push(`  ${s.name} — ${ALL_SHOP_NAMES[s.shop] || s.shop} — ${formatMelbourneTimeOf(s.start)} to ${s.finish ? formatMelbourneTimeOf(s.finish) : "now (still clocked in)"}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+// Today only: labour cost/hours actually worked so far (live) vs the full
+// day's ROSTERED hours (Tanda's /schedules — the planned roster, distinct
+// from /shifts which is actual worked time), with labour % against sales
+// so far. Tanda's schedule data has no $ cost field, so a rostered $ figure
+// is deliberately not shown (would have to be estimated/guessed) — only
+// rostered hours are reported, stated as such rather than silently omitted.
+async function getTodaysLabourProgress({ shops }) {
+  const resolvedShops = resolveShops(shops);
+  const todayStr = todayMelbourneStr();
+  const lines = [`TODAY'S LABOUR PROGRESS — ${todayStr} (Melbourne time)`, ""];
+
+  for (const orderingSlug of resolvedShops) {
+    const reportingSlug = toReportingSlug(orderingSlug);
+    const config = SHOP_INTEGRATIONS[reportingSlug];
+    const shopName = ALL_SHOP_NAMES[orderingSlug] || orderingSlug;
+    if (!config) {
+      lines.push(`${shopName}: not connected to Square/Tanda`, "");
+      continue;
+    }
+
+    let workedHours = 0;
+    let workedCostCents = 0;
+    try {
+      const live = await fetchLabourDataForShops([reportingSlug], todayStr, todayStr);
+      workedHours = live.rows.reduce((s, r) => s + r.hours, 0);
+      workedCostCents = Math.round((live.costToday[reportingSlug] || 0) * 100);
+    } catch (err) {
+      lines.push(`${shopName}: worked-so-far error — ${err.message}`, "");
+      continue;
+    }
+
+    let rosteredHours = 0;
+    let rosteredError = null;
+    try {
+      const [deptIds, schedules] = await Promise.all([fetchTandaDepartmentIds(config.tandaLocationId), fetchTandaSchedules(todayStr)]);
+      for (const s of schedules) {
+        if (!deptIds.has(s.department_id) || !s.start || !s.finish) continue;
+        const unpaidBreakMinutes = (s.breaks || []).filter((b) => b.paid === false).reduce((sum, b) => sum + (Number(b.length) || 0), 0);
+        rosteredHours += Math.max((s.finish - s.start) / 3600 - unpaidBreakMinutes / 60, 0);
+      }
+    } catch (err) {
+      rosteredError = err.message;
+    }
+
+    let salesSoFarCents = 0;
+    let salesError = null;
+    try {
+      const { startUtc } = melbourneDayRangeUtc(todayStr);
+      const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, startUtc, new Date());
+      salesSoFarCents = orders.reduce((s, o) => s + (o.total_money?.amount || 0), 0);
+    } catch (err) {
+      salesError = err.message;
+    }
+
+    const pctSoFar = salesSoFarCents > 0 ? `${((workedCostCents / salesSoFarCents) * 100).toFixed(1)}%` : "n/a (no sales recorded yet today)";
+
+    lines.push(`${shopName}:`);
+    lines.push(`  Worked so far: ${workedHours.toFixed(2)} hrs, ${formatMoney(workedCostCents / 100)} wage — labour % vs sales so far: ${pctSoFar}`);
+    lines.push(
+      rosteredError
+        ? `  Rostered for full day: error — ${rosteredError}`
+        : `  Rostered for full day: ${rosteredHours.toFixed(2)} hrs (Tanda's roster data has no $ cost field — a rostered $ figure isn't available, only hours)`
+    );
+    lines.push(salesError ? `  Sales so far: error — ${salesError}` : `  Sales so far: ${formatMoney(salesSoFarCents / 100)}`);
+    lines.push("");
+  }
+
+  return withCurrency(lines.join("\n"));
+}
+
 // ---------- Invoices (what a shop was charged by the central kitchen) ----------
 
 function queryInvoiceWeeksByCategory(shops, start, end, category) {
@@ -986,7 +1123,9 @@ function getServer() {
             "",
             "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour isn't available (no saved hourly-by-item breakdown).",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
-            "- search_labour: who worked, hours, labour cost (wage + super) by employee/day/shop/hour. Past dates are instant (saved snapshot store, real per-shift Tanda cost), today is live (hours only live, cost from Tanda's live_wage_tracker). groupBy hour excludes today.",
+            "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
+            "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
+            "- get_todays_labour_progress: today only — hours/cost worked so far vs full-day rostered hours (Tanda's schedule has no $ cost, so rostered is hours-only), labour % vs sales so far.",
             "- search_invoices: what a shop was charged by the central kitchen (food/paper goods/grab n go), by week.",
             "- search_kitchen_orders: raw quantities a shop ordered from the central kitchen (not the $ invoice view).",
             "- search_delre_orders: orders/stock submitted to Del Re, a separate wholesale supplier (no $ pricing tracked).",
@@ -1057,6 +1196,29 @@ function getServer() {
       },
     },
     async (args) => ({ content: [{ type: "text", text: await searchLabour(args) }] })
+  );
+
+  server.registerTool(
+    "get_staff_on_shift",
+    {
+      description: "Who was working at a given shop/date/time, using actual Tanda shift start/finish times in Melbourne time. Read-only.",
+      inputSchema: {
+        shops: shopsField,
+        date: z.string().regex(DATE_RE).describe("YYYY-MM-DD, Melbourne local"),
+        time: z.string().regex(/^\d{2}:\d{2}$/).describe("HH:MM, 24-hour, Melbourne local — e.g. 16:30 for 4:30pm"),
+      },
+    },
+    async (args) => ({ content: [{ type: "text", text: await getStaffOnShift(args) }] })
+  );
+
+  server.registerTool(
+    "get_todays_labour_progress",
+    {
+      description:
+        "For today only: labour hours/cost worked so far (live) vs the full day's rostered hours (Tanda's roster/schedule, not a $ figure — Tanda doesn't cost rostered shifts), plus labour % against sales so far. Read-only.",
+      inputSchema: { shops: shopsField },
+    },
+    async (args) => ({ content: [{ type: "text", text: await getTodaysLabourProgress(args) }] })
   );
 
   server.registerTool(
