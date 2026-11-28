@@ -146,14 +146,25 @@ async function snapshotTandaDay(db, shopSlug, dateStr, isBackfill) {
     if (!deptIds.has(shift.department_id)) continue;
     const userName = userNames[shift.user_id] || `Employee #${shift.user_id}`;
 
-    if (!shift.start || !shift.finish) {
-      // No clock-out — saved (not dropped) so it can be named, not just
-      // counted. Can't compute hours/cost without a finish time.
+    if (!shift.start) {
+      // No start time at all — not a real worked shift (e.g. a blank
+      // roster placeholder or leave-type record), and there's no start
+      // time to report for it anyway, so it's not saved at all (same as
+      // this app's original behaviour) rather than forced into a row that
+      // needs a start_ts. Distinct from "no clock-out" below, which DOES
+      // have a start and is worth naming.
+      continue;
+    }
+
+    if (!shift.finish) {
+      // Has a start but no clock-out — saved (not dropped) so it can be
+      // named, not just counted. Can't compute hours/cost without a finish
+      // time.
       noClockOutCount++;
       shiftRows.push({
         userId: shift.user_id,
         userName,
-        start: shift.start || null,
+        start: shift.start,
         finish: null,
         hours: null,
         breakMinutes: Number(shift.break_length) || 0,
