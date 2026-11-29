@@ -2126,6 +2126,15 @@ app.post("/kitchen/items/:id/update", requireAuth, requireRole("kitchen"), (req,
 app.get("/kitchen/admin/debug-tanda-sweep", requireAuth, requireRole("kitchen"), async (req, res) => {
   const TANDA_API_BASE = "https://my.tanda.co/api/v2";
   const headers = { Authorization: `Bearer ${process.env.TANDA_ACCESS_TOKEN}` };
+  if (req.query.full) {
+    try {
+      const r = await fetch(`${TANDA_API_BASE}${req.query.full}`, { headers });
+      const data = await r.json();
+      return res.json(data);
+    } catch (err) {
+      return res.json({ error: err.message });
+    }
+  }
   const candidates = [
     "/award_templates",
     "/award_templates/17",
