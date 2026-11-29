@@ -2628,6 +2628,22 @@ function parseManualCateringItems(text) {
     });
 }
 
+// TEMP: verify the square_item_hourly_sales table/writes are live after
+// deploy — remove once confirmed.
+app.get("/kitchen/admin/debug-item-hourly-sales", requireAuth, requireRole("kitchen"), (req, res) => {
+  try {
+    const summary = db
+      .prepare("SELECT COUNT(*) AS cnt, MIN(date) AS minDate, MAX(date) AS maxDate FROM square_item_hourly_sales")
+      .get();
+    const sample = db
+      .prepare("SELECT * FROM square_item_hourly_sales ORDER BY date DESC, hour DESC LIMIT 10")
+      .all();
+    res.json({ summary, sample });
+  } catch (err) {
+    res.json({ error: err.message });
+  }
+});
+
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(
