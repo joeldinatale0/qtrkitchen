@@ -485,6 +485,7 @@ async function buildDailyShopReport(db, shopSlug, shopName, addDays, overrideDat
     topProducts: topProductEntries(today.productStats, 5),
     lowestProducts: topProductEntries(today.productStats, 1000).slice(-5).reverse(),
     reassignmentNotes,
+    hourlySales: today.hourly, // {hour: {sales, count}} — for the live dashboard's hourly bar chart
   };
 }
 

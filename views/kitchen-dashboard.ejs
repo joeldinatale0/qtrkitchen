@@ -1,0 +1,195 @@
+<%- include('partials/head', { title: "Live Dashboard — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="dash-container">
+  <div class="dash-head">
+    <div>
+      <h1 class="dash-title">Live Dashboard</h1>
+      <p class="subtitle" style="margin-bottom: 0;">Today's sales and labour, per shop — refreshes automatically.</p>
+    </div>
+    <div class="dash-live">
+      <span class="dash-dot"></span>
+      <span id="dash-updated">Updated just now</span>
+    </div>
+  </div>
+
+  <div class="dash-grid" id="dash-grid"></div>
+</div>
+
+<script id="dash-initial-data" type="application/json"><%- JSON.stringify(data) %></script>
+<script>
+  (function () {
+    var grid = document.getElementById("dash-grid");
+    var updatedEl = document.getElementById("dash-updated");
+    var REFRESH_MS = 90 * 1000;
+    var lastUpdatedAt = null;
+
+    function money(n) {
+      if (n === null || n === undefined || isNaN(n)) return "n/a";
+      return "$" + n.toFixed(2);
+    }
+
+    function pct(n) {
+      if (n === null || n === undefined || isNaN(n)) return "n/a";
+      return n.toFixed(1) + "%";
+    }
+
+    function hourLabel(h) {
+      if (h === null || h === undefined) return "n/a";
+      var period = h < 12 ? "am" : "pm";
+      var display = h % 12 === 0 ? 12 : h % 12;
+      return display + period;
+    }
+
+    function deltaBlock(label, current, compare, compareLabel) {
+      var wrap = document.createElement("div");
+      var labelEl = document.createElement("span");
+      labelEl.className = "dash-delta-label";
+      labelEl.textContent = label;
+      wrap.appendChild(labelEl);
+
+      var valueEl = document.createElement("span");
+      valueEl.className = "dash-delta-value";
+      if (compare === null || compare === undefined || compare === 0) {
+        valueEl.textContent = compareLabel + ": n/a";
+      } else {
+        var diff = current - compare;
+        var pctOf = (current / compare) * 100;
+        valueEl.classList.add(diff >= 0 ? "up" : "down");
+        valueEl.textContent = (diff >= 0 ? "+" : "") + money(diff) + " (" + pctOf.toFixed(0) + "% of " + compareLabel + ")";
+      }
+      wrap.appendChild(valueEl);
+      return wrap;
+    }
+
+    function statBlock(label, value) {
+      var wrap = document.createElement("div");
+      var v = document.createElement("div");
+      v.className = "dash-stat-value";
+      v.textContent = value;
+      var l = document.createElement("div");
+      l.className = "dash-stat-label";
+      l.textContent = label;
+      wrap.appendChild(v);
+      wrap.appendChild(l);
+      return wrap;
+    }
+
+    function renderCard(shop) {
+      var card = document.createElement("div");
+      card.className = "dash-card";
+
+      var head = document.createElement("div");
+      head.className = "dash-card-head";
+      var name = document.createElement("span");
+      name.className = "dash-shop-name";
+      name.textContent = shop.name;
+      head.appendChild(name);
+      card.appendChild(head);
+
+      if (shop.error) {
+        var err = document.createElement("p");
+        err.className = "dash-error";
+        err.textContent = shop.error;
+        card.appendChild(err);
+        return card;
+      }
+
+      var big = document.createElement("div");
+      big.className = "dash-big-number";
+      big.textContent = money(shop.netSales);
+      card.appendChild(big);
+
+      var bigLabel = document.createElement("div");
+      bigLabel.className = "dash-big-label";
+      bigLabel.textContent = "Net sales today";
+      card.appendChild(bigLabel);
+
+      var deltas = document.createElement("div");
+      deltas.className = "dash-deltas";
+      deltas.appendChild(deltaBlock("vs target", shop.netSales, shop.targetDollars, "target"));
+      deltas.appendChild(deltaBlock("vs last week", shop.netSales, shop.lastWeekNetSales, "last wk"));
+      card.appendChild(deltas);
+
+      var stats = document.createElement("div");
+      stats.className = "dash-stat-grid";
+      stats.appendChild(statBlock("Labour hours", shop.labourHours.toFixed(1)));
+      stats.appendChild(statBlock("Labour cost", money(shop.labourCost)));
+      stats.appendChild(statBlock("Labour %", pct(shop.labourPct)));
+      stats.appendChild(statBlock("Prime cost %", pct(shop.primeCostPct)));
+      stats.appendChild(statBlock("Transactions", shop.transactionCount));
+      stats.appendChild(statBlock("Avg spend", money(shop.avgSpend)));
+      card.appendChild(stats);
+
+      var hourly = document.createElement("div");
+      hourly.className = "dash-hourly";
+      var maxSales = Math.max.apply(
+        Math,
+        shop.hourlySales.map(function (h) {
+          return h.sales;
+        })
+      );
+      shop.hourlySales.forEach(function (h) {
+        var bar = document.createElement("div");
+        bar.className = "dash-hourly-bar" + (h.hour === shop.busiestHour ? " is-busiest" : "");
+        var heightPct = maxSales > 0 ? Math.max((h.sales / maxSales) * 100, 3) : 3;
+        bar.style.height = heightPct + "%";
+        bar.title = hourLabel(h.hour) + " — " + money(h.sales);
+        hourly.appendChild(bar);
+      });
+      card.appendChild(hourly);
+
+      var caption = document.createElement("div");
+      caption.className = "dash-hourly-caption";
+      caption.textContent = shop.hourlySales.length
+        ? "Sales by hour — busiest: " + hourLabel(shop.busiestHour)
+        : "No sales recorded yet today";
+      card.appendChild(caption);
+
+      if (shop.reassignmentNotes && shop.reassignmentNotes.length) {
+        shop.reassignmentNotes.forEach(function (n) {
+          var note = document.createElement("div");
+          note.className = "dash-note";
+          note.textContent = "Note: " + n;
+          card.appendChild(note);
+        });
+      }
+
+      return card;
+    }
+
+    function render(data) {
+      grid.innerHTML = "";
+      data.shops.forEach(function (shop) {
+        grid.appendChild(renderCard(shop));
+      });
+      lastUpdatedAt = new Date(data.generatedAt);
+      updateTicker();
+    }
+
+    function updateTicker() {
+      if (!lastUpdatedAt) return;
+      var secs = Math.max(0, Math.round((Date.now() - lastUpdatedAt.getTime()) / 1000));
+      updatedEl.textContent = secs < 5 ? "Updated just now" : "Updated " + secs + "s ago";
+    }
+
+    function poll() {
+      fetch("/kitchen/dashboard/data.json", { credentials: "same-origin" })
+        .then(function (res) {
+          return res.json();
+        })
+        .then(render)
+        .catch(function () {
+          // Keep showing the last good data rather than clearing the page on a transient error.
+        });
+    }
+
+    var initial = JSON.parse(document.getElementById("dash-initial-data").textContent);
+    render(initial);
+    setInterval(updateTicker, 5000);
+    setInterval(poll, REFRESH_MS);
+  })();
+</script>
+
+</body>
+</html>

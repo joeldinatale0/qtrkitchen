@@ -667,3 +667,198 @@ table td {
     max-width: 100%;
   }
 }
+
+/* ---------- Live Dashboard (QTR brand: burgundy / baby blue / cream) ---------- */
+
+.dash-container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 40px 32px 96px;
+}
+
+.dash-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 28px;
+}
+
+.dash-title {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--qtr-burgundy);
+  margin: 0 0 4px;
+}
+
+.dash-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--near-black);
+  opacity: 0.7;
+}
+
+.dash-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--qtr-burgundy);
+  animation: dash-pulse 2s infinite;
+}
+
+@keyframes dash-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(107, 31, 46, 0.5);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(107, 31, 46, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(107, 31, 46, 0);
+  }
+}
+
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 20px;
+}
+
+.dash-card {
+  background: var(--paper);
+  border: 1px solid var(--warm-stone);
+  border-top: 4px solid var(--qtr-burgundy);
+  border-radius: 8px;
+  padding: 24px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.dash-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.dash-shop-name {
+  font-size: 16px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--qtr-burgundy);
+}
+
+.dash-big-number {
+  font-size: 40px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  margin-bottom: 4px;
+}
+
+.dash-big-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.6;
+  margin-bottom: 18px;
+}
+
+.dash-deltas {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+  font-size: 13px;
+}
+
+.dash-delta-label {
+  opacity: 0.6;
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+}
+
+.dash-delta-value.up {
+  color: #2f6b3a;
+}
+
+.dash-delta-value.down {
+  color: var(--qtr-burgundy);
+}
+
+.dash-stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--warm-grey);
+  margin-bottom: 18px;
+}
+
+.dash-stat-value {
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-stat-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.6;
+}
+
+.dash-hourly {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 56px;
+  padding-top: 8px;
+  border-top: 1px solid var(--warm-grey);
+}
+
+.dash-hourly-bar {
+  flex: 1;
+  background: var(--qtr-baby-blue);
+  border-radius: 2px 2px 0 0;
+  min-height: 2px;
+  position: relative;
+}
+
+.dash-hourly-bar.is-busiest {
+  background: var(--qtr-burgundy);
+}
+
+.dash-hourly-caption {
+  font-size: 11px;
+  opacity: 0.55;
+  margin-top: 6px;
+}
+
+.dash-note {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--warm-grey);
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.dash-error {
+  color: var(--qtr-burgundy);
+  font-size: 14px;
+}
+
+@media (max-width: 640px) {
+  .dash-container {
+    padding: 24px 16px 72px;
+  }
+  .dash-big-number {
+    font-size: 32px;
+  }
+}

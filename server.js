@@ -2362,6 +2362,61 @@ app.get("/kitchen/pnl", requireAuth, requireRole("kitchen"), async (req, res) =>
   });
 });
 
+// Live dashboard — today's sales/labour per shop, polled by the page's own
+// JS every 90s (see kitchen-dashboard.ejs). Builds on the same
+// buildDailyShopReport used by the P&L page, just for today across all
+// shops at once, reshaped into a small JSON-friendly summary.
+async function buildDashboardData() {
+  const todayStr = melbourneDateString();
+  const shopSlugs = Object.keys(SHOP_INTEGRATIONS);
+
+  const shops = await Promise.all(
+    shopSlugs.map(async (slug) => {
+      const config = SHOP_INTEGRATIONS[slug];
+      try {
+        const report = await buildDailyShopReport(db, slug, config.displayName, addDays, todayStr);
+        if (!report) return { slug, name: config.displayName, error: "Square/Tanda not connected for this shop." };
+        const hourlySales = Object.entries(report.hourlySales || {})
+          .map(([hour, v]) => ({ hour: Number(hour), sales: v.sales }))
+          .sort((a, b) => a.hour - b.hour);
+        return {
+          slug,
+          name: config.displayName,
+          netSales: report.netSales,
+          targetDollars: report.targetDollars,
+          lastWeekNetSales: report.lastWeekNetSales,
+          transactionCount: report.transactionCount,
+          avgSpend: report.avgSpend,
+          labourHours: report.labourHours,
+          labourCost: report.labourCost,
+          labourPct: report.labourPct,
+          cogsPct: report.cogsPct,
+          primeCostPct: report.primeCostPct,
+          salesPerLabourHour: report.salesPerLabourHour,
+          busiestHour: report.busiestHour,
+          hourlySales,
+          reassignmentNotes: report.reassignmentNotes || [],
+          error: null,
+        };
+      } catch (err) {
+        return { slug, name: config.displayName, error: err.message };
+      }
+    })
+  );
+
+  return { generatedAt: new Date().toISOString(), todayStr, shops };
+}
+
+app.get("/kitchen/dashboard", requireAuth, requireRole("kitchen"), async (req, res) => {
+  const data = await buildDashboardData();
+  res.render("kitchen-dashboard", { data });
+});
+
+app.get("/kitchen/dashboard/data.json", requireAuth, requireRole("kitchen"), async (req, res) => {
+  const data = await buildDashboardData();
+  res.json(data);
+});
+
 // Average daily cookie flavour sales (Sun-Sat) across the last N weeks,
 // per shop — ad hoc analytics route, JSON only (no view).
 app.get("/kitchen/reports/cookie-sales", requireAuth, requireRole("kitchen"), async (req, res) => {
