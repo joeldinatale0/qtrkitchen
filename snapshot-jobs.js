@@ -56,6 +56,7 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
   let discountsCents = 0;
   const itemMap = {};
   const hourMap = {};
+  const itemHourMap = {};
   const discountMap = {};
 
   for (const order of orders) {
@@ -74,12 +75,20 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
       discountMap[name] = (discountMap[name] || 0) + (d.applied_money?.amount || 0);
     }
     for (const li of order.line_items || []) {
-      const key = `${(li.name || "").trim()}|${li.variation_name || ""}`;
-      if (!itemMap[key]) {
-        itemMap[key] = { name: (li.name || "").trim(), variation: li.variation_name || "", qty: 0, revenueCents: 0 };
-      }
-      itemMap[key].qty += Number(li.quantity) || 0;
-      itemMap[key].revenueCents += li.total_money?.amount || 0;
+      const name = (li.name || "").trim();
+      const variation = li.variation_name || "";
+      const qty = Number(li.quantity) || 0;
+      const revenueCents = li.total_money?.amount || 0;
+
+      const key = `${name}|${variation}`;
+      if (!itemMap[key]) itemMap[key] = { name, variation, qty: 0, revenueCents: 0 };
+      itemMap[key].qty += qty;
+      itemMap[key].revenueCents += revenueCents;
+
+      const hourKey = `${hour}|${key}`;
+      if (!itemHourMap[hourKey]) itemHourMap[hourKey] = { hour, name, variation, qty: 0, revenueCents: 0 };
+      itemHourMap[hourKey].qty += qty;
+      itemHourMap[hourKey].revenueCents += revenueCents;
     }
   }
   const refundsCents = refunds.reduce((s, r) => s + (r.amount_money?.amount || 0), 0);
@@ -102,6 +111,12 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
       "INSERT INTO square_item_sales (shop_slug, date, item_name, variation_name, quantity, net_revenue_cents) VALUES (?, ?, ?, ?, ?, ?)"
     );
     for (const it of Object.values(itemMap)) insertItem.run(shopSlug, dateStr, it.name, it.variation, it.qty, it.revenueCents);
+
+    db.prepare("DELETE FROM square_item_hourly_sales WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
+    const insertItemHour = db.prepare(
+      "INSERT INTO square_item_hourly_sales (shop_slug, date, hour, item_name, variation_name, quantity, net_revenue_cents) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    );
+    for (const it of Object.values(itemHourMap)) insertItemHour.run(shopSlug, dateStr, it.hour, it.name, it.variation, it.qty, it.revenueCents);
 
     db.prepare("DELETE FROM square_hourly_sales WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
     const insertHour = db.prepare(
@@ -493,6 +508,13 @@ function readSquareHourlySales(db, shopSlugs, start, end) {
     .all(...shopSlugs, start, end);
 }
 
+function readSquareItemHourlySales(db, shopSlugs, start, end) {
+  const placeholders = shopSlugs.map(() => "?").join(",");
+  return db
+    .prepare(`SELECT * FROM square_item_hourly_sales WHERE shop_slug IN (${placeholders}) AND date >= ? AND date <= ?`)
+    .all(...shopSlugs, start, end);
+}
+
 function readSquareDiscounts(db, shopSlugs, start, end) {
   const placeholders = shopSlugs.map(() => "?").join(",");
   return db
@@ -605,6 +627,7 @@ module.exports = {
   readSquareDailyTotals,
   readSquareItemSales,
   readSquareHourlySales,
+  readSquareItemHourlySales,
   readSquareDiscounts,
   readTandaShiftsSaved,
   readTandaDailyLabour,

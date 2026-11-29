@@ -24,6 +24,7 @@ const {
   fetchSquareOrders,
   fetchSquareRefunds,
   melbourneDayRangeUtc,
+  melbourneHourOf,
   summarizeSquareOrders,
   fetchLabourDataForShops,
   fetchTandaDepartmentIds,
@@ -51,6 +52,7 @@ const {
   readSquareDailyTotals,
   readSquareItemSales,
   readSquareHourlySales,
+  readSquareItemHourlySales,
   readTandaShiftsSaved,
   readTandaDailyLabour,
   readTandaHourlyLabour,
@@ -197,13 +199,11 @@ async function fetchSalesOrdersForShops(shops, start, end) {
 
 // The permanent-store read path: historical days (everything before today)
 // come from the nightly snapshot tables (instant, no Square call); only
-// TODAY, if it's in range, goes live. Returns day/item/hour records in a
-// common shape regardless of which source they came from, so callers don't
-// need to care. Item records carry a date, so "quantity of X over a range"
-// and "X per day" both work from square_item_sales alone — there is no
-// saved hour-by-item breakdown (only whole-shop hourly totals), so
-// itemNameContains + groupBy "hour" is flagged as unavailable for historical
-// ranges rather than silently answered wrong.
+// TODAY, if it's in range, goes live. Returns day/item/hour/item-hour records
+// in a common shape regardless of which source they came from, so callers
+// don't need to care. itemHourRows (square_item_hourly_sales) is what lets
+// itemNameContains + groupBy "hour" work — per item/size, per hour, not just
+// whole-shop hourly totals (hourRows).
 async function getSquareSalesData(shops, start, end) {
   const todayStr = todayMelbourneStr();
   const historicalEnd = end < todayStr ? end : addDaysISO(todayStr, -1);
@@ -213,6 +213,7 @@ async function getSquareSalesData(shops, start, end) {
   const dayRows = [];
   const itemRows = [];
   const hourRows = [];
+  const itemHourRows = [];
 
   if (start <= historicalEnd) {
     const reportingShops = shops.map(toReportingSlug);
@@ -246,6 +247,17 @@ async function getSquareSalesData(shops, start, end) {
         transactionCount: r.transaction_count,
       });
     }
+    for (const r of readSquareItemHourlySales(db, reportingShops, start, historicalEnd)) {
+      itemHourRows.push({
+        shopSlug: fromReportingSlug(r.shop_slug),
+        date: r.date,
+        hour: r.hour,
+        name: r.item_name,
+        variation: r.variation_name,
+        qty: r.quantity,
+        revenueCents: r.net_revenue_cents,
+      });
+    }
   }
 
   if (needsLiveToday) {
@@ -270,6 +282,24 @@ async function getSquareSalesData(shops, start, end) {
       for (const [hour, stat] of Object.entries(s.hourly)) {
         hourRows.push({ shopSlug: slug, date: todayStr, hour: Number(hour), netSalesCents: Math.round(stat.sales * 100), transactionCount: stat.count });
       }
+      // Item-by-hour isn't part of summarizeSquareOrders's own output, so
+      // it's computed directly from the raw orders here, same as the
+      // nightly snapshot writer (snapshotSquareDay) does for past days.
+      const itemHourMap = {};
+      for (const order of orders) {
+        const hour = melbourneHourOf(new Date(order.created_at));
+        for (const li of order.line_items || []) {
+          const name = (li.name || "").trim();
+          const variation = li.variation_name || "";
+          const key = `${hour}|${name}|${variation}`;
+          if (!itemHourMap[key]) itemHourMap[key] = { hour, name, variation, qty: 0, revenueCents: 0 };
+          itemHourMap[key].qty += Number(li.quantity) || 0;
+          itemHourMap[key].revenueCents += li.total_money?.amount || 0;
+        }
+      }
+      for (const it of Object.values(itemHourMap)) {
+        itemHourRows.push({ shopSlug: slug, date: todayStr, hour: it.hour, name: it.name, variation: it.variation, qty: it.qty, revenueCents: it.revenueCents });
+      }
     }
   }
 
@@ -277,6 +307,7 @@ async function getSquareSalesData(shops, start, end) {
     dayRows,
     itemRows,
     hourRows,
+    itemHourRows,
     errors,
     needsLiveToday,
     note: needsLiveToday
@@ -303,11 +334,7 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
   const needles = Array.isArray(itemNameContains) ? itemNameContains.filter(Boolean) : [];
   const effectiveGroupBy = groupBy || "total";
 
-  if (effectiveGroupBy === "hour" && needles.length > 0) {
-    return "By-hour sales for a specific item group aren't available — the saved snapshot store only keeps whole-shop hourly totals, not an hourly breakdown per item. Use groupBy \"item\"/\"day\"/\"total\" with itemNameContains instead, or groupBy \"hour\" without itemNameContains for whole-shop hourly sales.";
-  }
-
-  const { dayRows, itemRows, hourRows, errors, note } = await getSquareSalesData(resolvedShops, start, end);
+  const { dayRows, itemRows, hourRows, itemHourRows, errors, note } = await getSquareSalesData(resolvedShops, start, end);
   const lines = [`SQUARE SALES — ${start} to ${end} (Melbourne time)${needles.length ? ` — items matching: ${needles.join(", ")}` : ""}`, `(${note})`, ""];
   for (const [slug, msg] of Object.entries(errors)) lines.push(`(${ALL_SHOP_NAMES[slug] || slug}: ${msg})`);
   if (Object.keys(errors).length) lines.push("");
@@ -374,6 +401,25 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
       lines.push("By matching item:");
       p.page.forEach(([name, s], i) => lines.push(`  ${p.offset + i + 1}. ${name} — ${formatMoney(s.revenueCents / 100)}, ${s.qty} sold`));
       lines.push(paginationFooter(p));
+    } else if (effectiveGroupBy === "hour") {
+      const matchingItemHourRows = itemHourRows.filter((r) => matchesAnyNeedle(r.name, needles));
+      lines.push("By hour of day, per shop (matching items, sorted busiest hour first, aggregated across the whole range):");
+      for (const slug of resolvedShops) {
+        const shopRows = matchingItemHourRows.filter((r) => r.shopSlug === slug);
+        if (shopRows.length === 0) continue;
+        const byHour = {};
+        for (const r of shopRows) {
+          if (!byHour[r.hour]) byHour[r.hour] = { qty: 0, revenueCents: 0 };
+          byHour[r.hour].qty += r.qty;
+          byHour[r.hour].revenueCents += r.revenueCents;
+        }
+        const rows = Object.entries(byHour).sort((a, b) => b[1].qty - a[1].qty);
+        lines.push(`  ${ALL_SHOP_NAMES[slug] || slug}:`);
+        for (const [hour, s] of rows) {
+          lines.push(`    ${String(hour).padStart(2, "0")}:00 — ${s.qty} sold, ${formatMoney(s.revenueCents / 100)}`);
+        }
+      }
+      if (matchingItemHourRows.length === 0) lines.push("  (no matching items found by hour in this range)");
     }
     // effectiveGroupBy === "total" already shown above.
     return lines.join("\n");
@@ -1294,7 +1340,7 @@ function getServer() {
             "SHOPS: essendon, highpoint, mooneeponds (= Quarter Two, display name used elsewhere), melbournecentral.",
             "melbournecentral has no Square/Tanda connection (no sales/labour/report data), but has invoices/orders/EOD cash like the others.",
             "",
-            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour isn't available (no saved hourly-by-item breakdown).",
+            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop.",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
             "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
@@ -1330,7 +1376,12 @@ function getServer() {
         shops: shopsField,
         start: startField,
         end: endField,
-        groupBy: z.enum(["total", "shop", "day", "hour", "item", "top_sellers"]).optional().describe("How to break down the result (default: total)"),
+        groupBy: z
+          .enum(["total", "shop", "day", "hour", "item", "top_sellers"])
+          .optional()
+          .describe(
+            "How to break down the result (default: total). With itemNameContains, groupBy \"hour\" answers things like \"which hour sells the most grab n go cans at each shop\" — per-shop, hour-of-day breakdown of just the matching items."
+          ),
         itemNameContains: z
           .array(z.string())
           .optional()

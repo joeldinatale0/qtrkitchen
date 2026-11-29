@@ -360,6 +360,22 @@ db.exec(`
     PRIMARY KEY (shop_slug, date, hour)
   );
 
+  -- Item sales broken down by hour of day, not just by day (square_item_sales)
+  -- or by whole-shop hour (square_hourly_sales) — lets "which hour sells the
+  -- most grab-n-go cans at each shop" be answered per item/size, not just
+  -- per whole-order sales. Written in the same nightly pass as the other
+  -- square_* tables, from the same fetched orders (no extra Square calls).
+  CREATE TABLE IF NOT EXISTS square_item_hourly_sales (
+    shop_slug TEXT NOT NULL,
+    date TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    variation_name TEXT NOT NULL DEFAULT '',
+    quantity REAL NOT NULL,
+    net_revenue_cents INTEGER NOT NULL,
+    PRIMARY KEY (shop_slug, date, hour, item_name, variation_name)
+  );
+
   CREATE TABLE IF NOT EXISTS square_discounts (
     shop_slug TEXT NOT NULL,
     date TEXT NOT NULL,
