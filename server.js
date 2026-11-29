@@ -22,7 +22,7 @@ const {
   buildCateringOrders,
   fetchTandaUsers,
 } = require("./shop-reports");
-const { createMcpRouter, searchSquareSales } = require("./mcp-server");
+const { createMcpRouter } = require("./mcp-server");
 const {
   runNightlySnapshotIfDue,
   runBackfill,
@@ -2627,41 +2627,6 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
-
-// TEMP: verify the square_item_hourly_sales table/writes are live after
-// deploy — remove once confirmed.
-app.get("/kitchen/admin/debug-item-hourly-sales", requireAuth, requireRole("kitchen"), (req, res) => {
-  try {
-    const summary = db
-      .prepare("SELECT COUNT(*) AS cnt, MIN(date) AS minDate, MAX(date) AS maxDate FROM square_item_hourly_sales")
-      .get();
-    const sample = db
-      .prepare("SELECT * FROM square_item_hourly_sales ORDER BY date DESC, hour DESC LIMIT 10")
-      .all();
-    res.json({ summary, sample });
-  } catch (err) {
-    res.json({ error: err.message });
-  }
-});
-
-// TEMP: exercise search_square_sales's new groupBy "hour" + itemNameContains
-// path directly — remove once confirmed.
-app.get("/kitchen/admin/debug-search-square-sales", requireAuth, requireRole("kitchen"), async (req, res) => {
-  try {
-    const shops = req.query.shops ? req.query.shops.split(",") : undefined;
-    const itemNameContains = req.query.itemNameContains ? req.query.itemNameContains.split(",") : undefined;
-    const text = await searchSquareSales({
-      shops,
-      start: req.query.start,
-      end: req.query.end,
-      groupBy: req.query.groupBy || "hour",
-      itemNameContains,
-    });
-    res.type("text/plain").send(text);
-  } catch (err) {
-    res.json({ error: err.message, stack: err.stack });
-  }
-});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
