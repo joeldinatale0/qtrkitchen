@@ -22,7 +22,7 @@ const {
   buildCateringOrders,
   fetchTandaUsers,
 } = require("./shop-reports");
-const { createMcpRouter } = require("./mcp-server");
+const { createMcpRouter, searchSquareSales } = require("./mcp-server");
 const {
   runNightlySnapshotIfDue,
   runBackfill,
@@ -2641,6 +2641,25 @@ app.get("/kitchen/admin/debug-item-hourly-sales", requireAuth, requireRole("kitc
     res.json({ summary, sample });
   } catch (err) {
     res.json({ error: err.message });
+  }
+});
+
+// TEMP: exercise search_square_sales's new groupBy "hour" + itemNameContains
+// path directly — remove once confirmed.
+app.get("/kitchen/admin/debug-search-square-sales", requireAuth, requireRole("kitchen"), async (req, res) => {
+  try {
+    const shops = req.query.shops ? req.query.shops.split(",") : undefined;
+    const itemNameContains = req.query.itemNameContains ? req.query.itemNameContains.split(",") : undefined;
+    const text = await searchSquareSales({
+      shops,
+      start: req.query.start,
+      end: req.query.end,
+      groupBy: req.query.groupBy || "hour",
+      itemNameContains,
+    });
+    res.type("text/plain").send(text);
+  } catch (err) {
+    res.json({ error: err.message, stack: err.stack });
   }
 });
 

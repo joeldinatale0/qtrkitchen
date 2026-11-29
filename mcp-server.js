@@ -1746,4 +1746,4 @@ function createMcpRouter() {
   return router;
 }
 
-module.exports = { createMcpRouter };
+module.exports = { createMcpRouter, searchSquareSales };
