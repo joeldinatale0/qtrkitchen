@@ -2122,40 +2122,6 @@ app.post("/kitchen/items/:id/update", requireAuth, requireRole("kitchen"), (req,
 
 // TEMP: raw Tanda API shapes, for designing the permanent sales/labour store.
 // TEMP: check whether Tanda's /schedules endpoint works for past/future dates.
-// TEMP: probe candidate Tanda endpoints for pay rate/award template data.
-app.get("/kitchen/admin/debug-tanda-rates", requireAuth, requireRole("kitchen"), async (req, res) => {
-  const TANDA_API_BASE = "https://my.tanda.co/api/v2";
-  const headers = { Authorization: `Bearer ${process.env.TANDA_ACCESS_TOKEN}` };
-  const userId = req.query.userId || "5164810"; // Armando, award_template_id 17
-  const candidates = [
-    "/award_templates",
-    "/award_templates/17",
-    "/pay_rates",
-    `/users/${userId}/pay_rates`,
-    "/earnings_rates",
-    "/pay_conditions",
-    `/users/${userId}`,
-  ];
-  const results = {};
-  for (const path of candidates) {
-    try {
-      const r = await fetch(`${TANDA_API_BASE}${path}`, { headers });
-      const text = await r.text();
-      let body;
-      try {
-        body = JSON.parse(text);
-        if (Array.isArray(body)) body = body.slice(0, 2);
-      } catch {
-        body = text.slice(0, 300);
-      }
-      results[path] = { status: r.status, body };
-    } catch (err) {
-      results[path] = { error: err.message };
-    }
-  }
-  res.json(results);
-});
-
 app.post("/kitchen/items/:id/toggle", requireAuth, requireRole("kitchen"), (req, res) => {
   const item = db.prepare("SELECT * FROM items WHERE id = ?").get(req.params.id);
   if (item) {
