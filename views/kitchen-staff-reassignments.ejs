@@ -1,0 +1,67 @@
+<%- include('partials/head', { title: "Staff Shop Reassignments — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <p class="muted"><a href="/kitchen/admin/data-health">&larr; Data Health</a></p>
+  <h1>Staff Shop Reassignments</h1>
+  <p class="subtitle">
+    For someone whose Tanda shifts are filed under the wrong shop (their Tanda department doesn't match
+    where they actually work) — e.g. Armando De Rosa, filed under Quarter Two but actually works at Highpoint.
+    Matched by Tanda User ID, never by name. Applied everywhere labour is calculated: hours, cost, cost with
+    super, labour %, hourly breakdown, daily reports, P&Ls and dashboards — for past days and live.
+    Only exception: Tanda's live wage tracker only ever reports today's $ cost at the whole-shop level
+    (no per-person breakdown), so today's live $ cost can't be moved between shops — only hours.
+  </p>
+
+  <% if (saved) { %>
+    <div class="success-banner">Saved.</div>
+  <% } %>
+
+  <div class="card">
+    <% if (reassignments.length === 0) { %>
+      <p class="muted">No reassignments set up yet.</p>
+    <% } else { %>
+      <table>
+        <thead><tr><th>Name</th><th>Tanda User ID</th><th>Reassigned To</th><th></th></tr></thead>
+        <tbody>
+          <% reassignments.forEach(function(r) { %>
+            <tr>
+              <td><%= r.user_name %></td>
+              <td class="muted"><%= r.tanda_user_id %></td>
+              <td><%= (shopIntegrations[r.reassigned_shop_slug] || {}).displayName || r.reassigned_shop_slug %></td>
+              <td>
+                <form method="POST" action="/kitchen/admin/staff-reassignments/<%= r.tanda_user_id %>/delete" style="display:inline;">
+                  <button class="btn btn-small" type="submit">Remove</button>
+                </form>
+              </td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    <% } %>
+  </div>
+
+  <div class="card" style="margin-top: 20px;">
+    <h2 style="margin-top: 0;">Add / Update</h2>
+    <form method="POST" action="/kitchen/admin/staff-reassignments">
+      <label for="tanda_user_id">Tanda User ID</label>
+      <input type="number" id="tanda_user_id" name="tanda_user_id" required style="margin-bottom: 16px;" />
+      <p class="muted" style="margin-top: -12px;">Ask Joel to look this up, or find it via query_database on the Tanda connector (users list).</p>
+
+      <label for="user_name">Name</label>
+      <input type="text" id="user_name" name="user_name" required style="margin-bottom: 16px;" />
+
+      <label for="reassigned_shop_slug">Reassign To</label>
+      <select id="reassigned_shop_slug" name="reassigned_shop_slug" required style="margin-bottom: 16px;">
+        <% Object.entries(shopIntegrations).forEach(function([slug, config]) { %>
+          <option value="<%= slug %>"><%= config.displayName %></option>
+        <% }) %>
+      </select>
+
+      <button class="btn btn-filled" type="submit">Save</button>
+    </form>
+  </div>
+</div>
+
+</body>
+</html>

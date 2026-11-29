@@ -410,6 +410,19 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
+  -- A person's Tanda shifts are filed under whichever department/location
+  -- they actually clocked in at, which can be the wrong shop for someone
+  -- who works at a different physical shop than their Tanda record implies
+  -- (e.g. Armando — filed under Quarter Two, actually works at Highpoint).
+  -- Matched by tanda_user_id, never by name. reassigned_shop_slug is the
+  -- REPORTING slug (essendon/highpoint/quartertwo).
+  CREATE TABLE IF NOT EXISTS staff_shop_reassignments (
+    tanda_user_id INTEGER PRIMARY KEY,
+    user_name TEXT NOT NULL,
+    reassigned_shop_slug TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
   -- total_cost_cents is wage cost only (Tanda's own cost_breakdown has no
   -- super field); total_cost_with_super_cents adds the super guarantee rate
   -- below on top — see SUPER_GUARANTEE_RATE in snapshot-jobs.js.

@@ -69,6 +69,11 @@
         COGS is priced on <%= pnl.cogsCoveragePct !== null ? pnl.cogsCoveragePct.toFixed(0) + '%' : 'n/a' %> of today's revenue —
         the rest is unpriced menu items, so COGS (and everything below it) is a floor, not the exact number.
       </p>
+      <% if (pnl.reassignmentNotes && pnl.reassignmentNotes.length) { %>
+        <% pnl.reassignmentNotes.forEach(function(n) { %>
+          <p class="muted" style="margin-top: 8px; margin-bottom: 0;">Note: <%= n %></p>
+        <% }) %>
+      <% } %>
     </div>
   <% } %>
 </div>

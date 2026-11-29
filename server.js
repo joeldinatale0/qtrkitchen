@@ -31,6 +31,9 @@ const {
   listSalariedRates,
   setSalariedRate,
   removeSalariedRate,
+  getStaffReassignments,
+  setStaffReassignment,
+  removeStaffReassignment,
 } = require("./snapshot-jobs");
 const { runLabourAudit, getLabourAuditStatus } = require("./labour-audit");
 
@@ -2193,6 +2196,33 @@ app.post("/kitchen/admin/salaried-staff/:tandaUserId/delete", requireAuth, requi
   res.redirect("/kitchen/admin/salaried-staff?saved=1");
 });
 
+// Someone whose Tanda shifts are filed under the wrong shop (their Tanda
+// department doesn't match where they actually work) — see
+// staff_shop_reassignments in db.js and shiftBelongsToShop in shop-reports.js,
+// which this overrides everywhere labour is calculated (hours, cost, cost
+// with super, labour %, hourly, daily reports, P&Ls, dashboards).
+app.get("/kitchen/admin/staff-reassignments", requireAuth, requireRole("kitchen"), (req, res) => {
+  res.render("kitchen-staff-reassignments", {
+    reassignments: getStaffReassignments(db),
+    shopIntegrations: SHOP_INTEGRATIONS,
+    saved: req.query.saved === "1",
+  });
+});
+
+app.post("/kitchen/admin/staff-reassignments", requireAuth, requireRole("kitchen"), (req, res) => {
+  const { tanda_user_id, user_name, reassigned_shop_slug } = req.body;
+  const userId = Number(tanda_user_id);
+  if (userId && user_name && user_name.trim() && SHOP_INTEGRATIONS[reassigned_shop_slug]) {
+    setStaffReassignment(db, userId, user_name.trim(), reassigned_shop_slug);
+  }
+  res.redirect("/kitchen/admin/staff-reassignments?saved=1");
+});
+
+app.post("/kitchen/admin/staff-reassignments/:tandaUserId/delete", requireAuth, requireRole("kitchen"), (req, res) => {
+  removeStaffReassignment(db, Number(req.params.tandaUserId));
+  res.redirect("/kitchen/admin/staff-reassignments?saved=1");
+});
+
 // TEMP: probe Tanda's schedules endpoint (roster/planned shifts, distinct
 // from /shifts which is actual worked time) + find a user by name.
 app.get("/kitchen/reports", requireAuth, requireRole("kitchen"), (req, res) => {
@@ -2317,6 +2347,7 @@ app.get("/kitchen/pnl", requireAuth, requireRole("kitchen"), async (req, res) =>
       profitPct: profit !== null && revenue ? (profit / revenue) * 100 : null,
       cogsCoveragePct: report.cogsCoveragePct,
       isToday: report.isToday,
+      reassignmentNotes: report.reassignmentNotes || [],
     };
   }
 

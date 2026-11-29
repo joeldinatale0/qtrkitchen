@@ -20,6 +20,8 @@ const {
   fetchTandaShifts,
   fetchTandaUsers,
   todayMelbourneStr,
+  shiftBelongsToShop,
+  getStaffReassignmentMap,
 } = require("./shop-reports");
 
 // Australian super guarantee rate, FY2025-26 — Tanda's own cost/cost_breakdown
@@ -134,6 +136,7 @@ async function snapshotTandaDay(db, shopSlug, dateStr, isBackfill) {
   const userNames = {};
   users.forEach((u) => (userNames[u.id] = (u.name || "").trim() || `Employee #${u.id}`));
   const salariedRates = getSalariedRatesByUserId(db);
+  const reassignments = getStaffReassignmentMap(db);
 
   const buckets = hourBucketsUtc(dateStr);
   let missingCostShifts = 0; // has a finish time, but Tanda still gave no cost
@@ -143,7 +146,7 @@ async function snapshotTandaDay(db, shopSlug, dateStr, isBackfill) {
   const hoursByUser = {}; // for the salaried-override pass below
 
   for (const shift of allShifts) {
-    if (!deptIds.has(shift.department_id)) continue;
+    if (!shiftBelongsToShop(shift.user_id, shift.department_id, shopSlug, deptIds, reassignments)) continue;
     const userName = userNames[shift.user_id] || `Employee #${shift.user_id}`;
 
     if (!shift.start) {
@@ -572,6 +575,25 @@ function removeSalariedRate(db, tandaUserId) {
   db.prepare("DELETE FROM salaried_staff_rates WHERE tanda_user_id = ?").run(tandaUserId);
 }
 
+// ---------- Staff shop reassignment management ----------
+// Matched by Tanda user ID, never by name (see staff_shop_reassignments in
+// db.js) — reassigned_shop_slug is the REPORTING slug.
+
+function getStaffReassignments(db) {
+  return db.prepare("SELECT * FROM staff_shop_reassignments ORDER BY user_name").all();
+}
+
+function setStaffReassignment(db, tandaUserId, userName, reassignedShopSlug) {
+  db.prepare(
+    `INSERT INTO staff_shop_reassignments (tanda_user_id, user_name, reassigned_shop_slug) VALUES (?, ?, ?)
+     ON CONFLICT(tanda_user_id) DO UPDATE SET user_name = excluded.user_name, reassigned_shop_slug = excluded.reassigned_shop_slug`
+  ).run(tandaUserId, userName, reassignedShopSlug);
+}
+
+function removeStaffReassignment(db, tandaUserId) {
+  db.prepare("DELETE FROM staff_shop_reassignments WHERE tanda_user_id = ?").run(tandaUserId);
+}
+
 module.exports = {
   SUPER_GUARANTEE_RATE,
   REPORTING_SHOP_SLUGS,
@@ -592,4 +614,7 @@ module.exports = {
   listSalariedRates,
   setSalariedRate,
   removeSalariedRate,
+  getStaffReassignments,
+  setStaffReassignment,
+  removeStaffReassignment,
 };

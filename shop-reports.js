@@ -262,7 +262,29 @@ async function fetchTandaLiveLabourCost(tandaLocationId) {
   return actual.reduce((sum, entry) => sum + (entry.costs?.total || 0), 0);
 }
 
-function summarizeTandaShifts(shifts, departmentIds, dateStr, now) {
+// A person's Tanda shifts are normally attributed to whichever shop owns
+// their clock-in department — but a manual reassignment (staff_shop_
+// reassignments, matched by tanda_user_id) overrides that entirely: a
+// reassigned person counts ONLY for their reassigned shop, never their
+// department's natural one, everywhere this helper is used.
+function shiftBelongsToShop(userId, departmentId, shopSlug, departmentIds, reassignments) {
+  const reassignedTo = reassignments && reassignments[userId];
+  if (reassignedTo) return reassignedTo === shopSlug;
+  return departmentIds.has(departmentId);
+}
+
+// Loads staff_shop_reassignments into a {tanda_user_id: reassigned_shop_slug}
+// map for shiftBelongsToShop. Shared by every caller (live reports, the
+// nightly snapshot writer, MCP tools) so there's one place that reads this
+// table.
+function getStaffReassignmentMap(db) {
+  const rows = db.prepare("SELECT tanda_user_id, user_name, reassigned_shop_slug FROM staff_shop_reassignments").all();
+  const map = {};
+  for (const r of rows) map[r.tanda_user_id] = r.reassigned_shop_slug;
+  return map;
+}
+
+function summarizeTandaShifts(shifts, departmentIds, dateStr, now, shopSlug, reassignments = {}) {
   const buckets = hourBucketsUtc(dateStr);
   const hourly = {}; // hour -> hours worked
   let totalHours = 0;
@@ -270,7 +292,7 @@ function summarizeTandaShifts(shifts, departmentIds, dateStr, now) {
   let hasCost = false;
 
   for (const shift of shifts) {
-    if (!departmentIds.has(shift.department_id)) continue;
+    if (!shiftBelongsToShop(shift.user_id, shift.department_id, shopSlug, departmentIds, reassignments)) continue;
     if (typeof shift.cost === "number") {
       hasCost = true;
       totalCost += shift.cost;
@@ -359,8 +381,26 @@ async function buildDailyShopReport(db, shopSlug, shopName, addDays, overrideDat
   const otherRevenue = (salesAdjustment && salesAdjustment.cents) || 0;
   today.netSales += otherRevenue / 100;
 
+  const reassignmentRows = db.prepare("SELECT tanda_user_id, user_name, reassigned_shop_slug FROM staff_shop_reassignments").all();
+  const reassignments = getStaffReassignmentMap(db);
+
   const shifts = await fetchTandaShifts(dateStr);
-  const labour = summarizeTandaShifts(shifts, departmentIds, dateStr, isToday ? now : new Date(endUtc));
+  const labour = summarizeTandaShifts(shifts, departmentIds, dateStr, isToday ? now : new Date(endUtc), shopSlug, reassignments);
+
+  // Note whenever a reassignment actually changed what counts for THIS shop
+  // today — either someone moved in from elsewhere, or moved out of here —
+  // using the same shifts/departmentIds already fetched above, no extra calls.
+  const reassignmentNotes = [];
+  for (const r of reassignmentRows) {
+    const hasDeptMatch = shifts.some((s) => s.user_id === r.tanda_user_id && departmentIds.has(s.department_id));
+    const isTarget = r.reassigned_shop_slug === shopSlug;
+    if (isTarget && hasDeptMatch) continue; // reassignment is a no-op here — their Tanda department already matches this shop
+    if (isTarget && !hasDeptMatch) {
+      reassignmentNotes.push(`${r.user_name}'s shifts are counted here (reassigned to this shop), not under their Tanda department.`);
+    } else if (!isTarget && hasDeptMatch) {
+      reassignmentNotes.push(`${r.user_name}'s shifts are excluded here — reassigned to ${SHOP_INTEGRATIONS[r.reassigned_shop_slug]?.displayName || r.reassigned_shop_slug}.`);
+    }
+  }
   // For today, prefer the real-time tracker (shifts still in progress don't
   // have a `cost` yet). For any past date, sum the real per-shift award
   // cost from show_costs — only fall back to null if Tanda genuinely never
@@ -444,6 +484,7 @@ async function buildDailyShopReport(db, shopSlug, shopName, addDays, overrideDat
     leastEfficientHour,
     topProducts: topProductEntries(today.productStats, 5),
     lowestProducts: topProductEntries(today.productStats, 1000).slice(-5).reverse(),
+    reassignmentNotes,
   };
 }
 
@@ -1051,10 +1092,11 @@ function shiftHours(shift, actualTodayStr, now) {
   return Math.max((finish - start) / 3600000 - breakHours, 0);
 }
 
-async function fetchLabourDataForShops(shopSlugs, startDateStr, endDateStr) {
+async function fetchLabourDataForShops(db, shopSlugs, startDateStr, endDateStr) {
   const actualTodayStr = todayMelbourneStr();
   const now = new Date();
   const errors = {};
+  const reassignments = getStaffReassignmentMap(db);
 
   const deptSets = {};
   for (const slug of shopSlugs) {
@@ -1086,7 +1128,7 @@ async function fetchLabourDataForShops(shopSlugs, startDateStr, endDateStr) {
   let incompleteCount = 0;
   for (const shift of shifts) {
     for (const [slug, deptIds] of Object.entries(deptSets)) {
-      if (!deptIds.has(shift.department_id)) continue;
+      if (!shiftBelongsToShop(shift.user_id, shift.department_id, slug, deptIds, reassignments)) continue;
       const hours = shiftHours(shift, actualTodayStr, now);
       if (hours === null) {
         incompleteCount++;
@@ -1126,7 +1168,27 @@ async function fetchLabourDataForShops(shopSlugs, startDateStr, endDateStr) {
     .filter(([id]) => rosterIds.has(String(id)))
     .map(([id, name]) => ({ id, name }));
 
-  return { rows, roster, costToday, incompleteCount, errors };
+  // Note whenever a reassignment changed what counts for one of the
+  // requested shops — in either direction — same reasoning as
+  // buildDailyShopReport's note, using the shifts/deptSets already fetched.
+  const reassignmentRows = db.prepare("SELECT tanda_user_id, user_name, reassigned_shop_slug FROM staff_shop_reassignments").all();
+  const reassignmentNotes = [];
+  for (const r of reassignmentRows) {
+    for (const slug of shopSlugs) {
+      const deptIds = deptSets[slug];
+      if (!deptIds) continue;
+      const hasDeptMatch = shifts.some((s) => s.user_id === r.tanda_user_id && deptIds.has(s.department_id));
+      const isTarget = r.reassigned_shop_slug === slug;
+      if (isTarget && hasDeptMatch) continue; // reassignment is a no-op here — their Tanda department already matches this shop
+      if (isTarget && !hasDeptMatch) {
+        reassignmentNotes.push(`${r.user_name}'s shifts are counted under ${SHOP_INTEGRATIONS[slug]?.displayName || slug} (reassigned), not their Tanda department.`);
+      } else if (!isTarget && hasDeptMatch) {
+        reassignmentNotes.push(`${r.user_name}'s shifts are excluded from ${SHOP_INTEGRATIONS[slug]?.displayName || slug} — reassigned to ${SHOP_INTEGRATIONS[r.reassigned_shop_slug]?.displayName || r.reassigned_shop_slug}.`);
+      }
+    }
+  }
+
+  return { rows, roster, costToday, incompleteCount, errors, reassignmentNotes };
 }
 
 // Step 2 (labour): show Claude the real roster of people who actually
@@ -1166,8 +1228,9 @@ Respond with ONLY the raw JSON object — no markdown code fences, no explanatio
   };
 }
 
-async function buildLabourSearchPart(queryText, parse) {
-  const { rows, roster, costToday, incompleteCount, errors } = await fetchLabourDataForShops(
+async function buildLabourSearchPart(db, queryText, parse) {
+  const { rows, roster, costToday, incompleteCount, errors, reassignmentNotes } = await fetchLabourDataForShops(
+    db,
     parse.shops,
     parse.start,
     parse.end
@@ -1203,7 +1266,15 @@ async function buildLabourSearchPart(queryText, parse) {
     groupList.sort((a, b) => b.totalHours - a.totalHours);
   }
 
-  return { ranked: classification.rank, note: classification.note, groups: groupList, costToday, incompleteCount, errors };
+  return {
+    ranked: classification.rank,
+    note: classification.note,
+    groups: groupList,
+    costToday,
+    incompleteCount,
+    errors,
+    reassignmentNotes,
+  };
 }
 
 function formatLabourPart(labour) {
@@ -1219,6 +1290,10 @@ function formatLabourPart(labour) {
     );
   }
   if (labour.note) lines.push(`Note: ${labour.note}`, ``);
+  if (labour.reassignmentNotes && labour.reassignmentNotes.length) {
+    for (const n of labour.reassignmentNotes) lines.push(`Note: ${n}`);
+    lines.push(``);
+  }
 
   if (labour.groups.length === 0) {
     lines.push(`No matching labour hours found for this question in that period.`);
@@ -1655,7 +1730,7 @@ async function buildNaturalSearch(db, queryText) {
 
   const jobs = [];
   if (parse.domains.includes("sales")) jobs.push(buildSalesSearchPart(queryText, parse).then((r) => (result.sales = r)));
-  if (parse.domains.includes("labour")) jobs.push(buildLabourSearchPart(queryText, parse).then((r) => (result.labour = r)));
+  if (parse.domains.includes("labour")) jobs.push(buildLabourSearchPart(db, queryText, parse).then((r) => (result.labour = r)));
   if (parse.domains.includes("cash")) result.cash = buildCashSearchPart(db, parse);
   if (parse.domains.includes("report")) result.report = buildReportSearchPart(db, parse);
   if (parse.domains.includes("invoices")) result.invoices = buildInvoiceSearchPart(db, parse);
@@ -1760,6 +1835,9 @@ function formatDailyReportEmail(report) {
     }`,
     `  Most efficient trading hour: ${hourLabel(report.mostEfficientHour)}`,
     `  Least efficient staffed hour: ${hourLabel(report.leastEfficientHour)}`,
+    ...(report.reassignmentNotes && report.reassignmentNotes.length
+      ? report.reassignmentNotes.map((n) => `  Note: ${n}`)
+      : []),
     ``,
     `COGS (cost of goods sold — does not include labour)`,
     `  COGS: ${money(report.cogsDollars)}`,
@@ -1831,4 +1909,6 @@ module.exports = {
   formatCateringPart,
   todayMelbourneStr,
   money,
+  shiftBelongsToShop,
+  getStaffReassignmentMap,
 };
