@@ -727,6 +727,116 @@ async function searchLabour({ shops, start, end, groupBy, employeeId, employeeId
   return [...header, "", text, paginationFooter(p), ...costLines, ...missingLines].join("\n");
 }
 
+// The roster/schedule for a given date — a different Tanda resource from
+// actual shifts, confirmed live to work for any past date, today, and as
+// far into the future as the roster has actually been published (typically
+// 1-2 weeks ahead; an unpublished future date just returns no rows, not an
+// error). No $ cost is available for rostered time — see get_todays_labour_progress.
+async function getRoster({ date, shops }) {
+  if (!DATE_RE.test(date)) return "Invalid date — use YYYY-MM-DD.";
+  const resolvedShops = resolveShops(shops);
+  const lines = [`ROSTER — ${date} (Melbourne time)`, ""];
+  let anyRows = false;
+
+  for (const orderingSlug of resolvedShops) {
+    const reportingSlug = toReportingSlug(orderingSlug);
+    const config = SHOP_INTEGRATIONS[reportingSlug];
+    const shopName = ALL_SHOP_NAMES[orderingSlug] || orderingSlug;
+    if (!config) {
+      lines.push(`${shopName}: not connected to Tanda`, "");
+      continue;
+    }
+    try {
+      const [deptIds, schedules, users] = await Promise.all([
+        fetchTandaDepartmentIds(config.tandaLocationId),
+        fetchTandaSchedules(date),
+        fetchTandaUsers(),
+      ]);
+      const userNames = {};
+      users.forEach((u) => (userNames[u.id] = (u.name || "").trim() || `Employee #${u.id}`));
+      const shopSchedules = schedules.filter((s) => deptIds.has(s.department_id)).sort((a, b) => (a.start || 0) - (b.start || 0));
+
+      lines.push(`${shopName}:`);
+      if (shopSchedules.length === 0) {
+        lines.push(`  No roster published for this date yet (or nobody's rostered).`);
+      } else {
+        anyRows = true;
+        for (const s of shopSchedules) {
+          const name = userNames[s.user_id] || `Employee #${s.user_id}`;
+          const startStr = s.start ? formatMelbourneTimeOf(s.start) : "?";
+          const finishStr = s.finish ? formatMelbourneTimeOf(s.finish) : "?";
+          lines.push(`  ${name} — ${startStr} to ${finishStr}`);
+        }
+      }
+      lines.push("");
+    } catch (err) {
+      lines.push(`${shopName}: error — ${err.message}`, "");
+    }
+  }
+
+  if (!anyRows) lines.push("(Note: a future date with nothing shown usually means the roster hasn't been published that far ahead yet, not an error.)");
+  return lines.join("\n");
+}
+
+// Rostered but never clocked in, for a date range (defaults to just today if
+// start/end aren't given). Matches by (person, date) only — a rostered
+// person who has ANY actual shift that day is considered to have shown up,
+// even if their clock-in time differs slightly from what was rostered.
+// For today, only flags someone once their rostered start time has already
+// passed — not yet being clocked in before their shift even starts isn't a
+// no-show.
+async function searchNoShows({ start, end, shops }) {
+  const todayStr = todayMelbourneStr();
+  const s = start && DATE_RE.test(start) ? start : todayStr;
+  const e = end && DATE_RE.test(end) ? end : s;
+  if (s > e) return "Invalid date range — start must be <= end.";
+  const resolvedShops = resolveShops(shops);
+  const nowTs = Math.floor(Date.now() / 1000);
+
+  const lines = [`NO-SHOWS / HASN'T CLOCKED IN — ${s} to ${e} (Melbourne time)`, ""];
+  let anyFound = false;
+
+  for (let d = s; d <= e; d = addDaysISO(d, 1)) {
+    for (const orderingSlug of resolvedShops) {
+      const reportingSlug = toReportingSlug(orderingSlug);
+      const config = SHOP_INTEGRATIONS[reportingSlug];
+      if (!config) continue;
+      try {
+        const [deptIds, schedules, users] = await Promise.all([
+          fetchTandaDepartmentIds(config.tandaLocationId),
+          fetchTandaSchedules(d),
+          fetchTandaUsers(),
+        ]);
+        const userNames = {};
+        users.forEach((u) => (userNames[u.id] = (u.name || "").trim() || `Employee #${u.id}`));
+        const rostered = schedules.filter((sc) => deptIds.has(sc.department_id));
+
+        let actualUserIds;
+        if (d < todayStr) {
+          actualUserIds = new Set(readTandaShiftsSaved(db, [reportingSlug], d, d).map((r) => r.tanda_user_id));
+        } else {
+          const shifts = await fetchTandaShifts(d);
+          actualUserIds = new Set(shifts.filter((sh) => deptIds.has(sh.department_id)).map((sh) => sh.user_id));
+        }
+
+        for (const r of rostered) {
+          if (actualUserIds.has(r.user_id)) continue;
+          if (d === todayStr && r.start && r.start > nowTs) continue; // rostered start hasn't arrived yet — not late
+          anyFound = true;
+          lines.push(
+            `  ${userNames[r.user_id] || `Employee #${r.user_id}`} — ${ALL_SHOP_NAMES[orderingSlug] || orderingSlug} — ${d} — rostered ${r.start ? formatMelbourneTimeOf(r.start) : "?"} to ${r.finish ? formatMelbourneTimeOf(r.finish) : "?"}, no clock-in found`
+          );
+        }
+      } catch (err) {
+        lines.push(`  (${ALL_SHOP_NAMES[orderingSlug] || orderingSlug} ${d}: error — ${err.message})`);
+      }
+    }
+  }
+
+  if (!anyFound) lines.push("Nobody rostered is missing a clock-in in this range.");
+  return lines.join("\n");
+}
+
 // Who was on shift at a given Melbourne-local date+time — a past day reads
 // the saved snapshot (excluding no-clock-out shifts, since without a finish
 // time there's no way to know if they were still on at that moment); today
@@ -1126,6 +1236,8 @@ function getServer() {
             "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
             "- get_todays_labour_progress: today only — hours/cost worked so far vs full-day rostered hours (Tanda's schedule has no $ cost, so rostered is hours-only), labour % vs sales so far.",
+            "- get_roster: who's rostered/scheduled on any date — past, today, or future (as far as it's been published).",
+            "- search_no_shows: flags anyone rostered who hasn't clocked in — today (once their start time's passed) or a past range.",
             "- search_invoices: what a shop was charged by the central kitchen (food/paper goods/grab n go), by week.",
             "- search_kitchen_orders: raw quantities a shop ordered from the central kitchen (not the $ invoice view).",
             "- search_delre_orders: orders/stock submitted to Del Re, a separate wholesale supplier (no $ pricing tracked).",
@@ -1209,6 +1321,30 @@ function getServer() {
       },
     },
     async (args) => ({ content: [{ type: "text", text: await getStaffOnShift(args) }] })
+  );
+
+  server.registerTool(
+    "get_roster",
+    {
+      description:
+        "Who's rostered (scheduled) on a given date — past, today, or future (as far ahead as the roster's been published; an unpublished future date just returns nothing, not an error). No $ cost available for rostered time, only hours/times. Read-only.",
+      inputSchema: { shops: shopsField, date: z.string().regex(DATE_RE).describe("YYYY-MM-DD, Melbourne local") },
+    },
+    async (args) => ({ content: [{ type: "text", text: await getRoster(args) }] })
+  );
+
+  server.registerTool(
+    "search_no_shows",
+    {
+      description:
+        "Flags anyone rostered who hasn't clocked in — for today, only once their rostered start time has passed; for a past range, anyone rostered with no matching actual shift that day at all. Defaults to today if no range given. Read-only.",
+      inputSchema: {
+        shops: shopsField,
+        start: z.string().regex(DATE_RE).optional().describe("Default: today"),
+        end: z.string().regex(DATE_RE).optional().describe("Default: same as start"),
+      },
+    },
+    async (args) => ({ content: [{ type: "text", text: await searchNoShows(args) }] })
   );
 
   server.registerTool(
