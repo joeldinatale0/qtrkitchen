@@ -2121,6 +2121,27 @@ app.post("/kitchen/items/:id/update", requireAuth, requireRole("kitchen"), (req,
 });
 
 // TEMP: raw Tanda API shapes, for designing the permanent sales/labour store.
+// TEMP: check whether Tanda's /schedules endpoint works for past/future dates.
+app.get("/kitchen/admin/debug-schedule-range", requireAuth, requireRole("kitchen"), async (req, res) => {
+  const TANDA_API_BASE = "https://my.tanda.co/api/v2";
+  const headers = { Authorization: `Bearer ${process.env.TANDA_ACCESS_TOKEN}` };
+  const results = {};
+  for (const [label, date] of Object.entries({
+    past: req.query.past || "2026-11-10",
+    today: req.query.today || new Date().toISOString().slice(0, 10),
+    future: req.query.future || "2026-12-15",
+  })) {
+    try {
+      const r = await fetch(`${TANDA_API_BASE}/schedules?from=${date}&to=${date}`, { headers });
+      const data = r.ok ? await r.json() : await r.text();
+      results[label] = { date, status: r.status, count: Array.isArray(data) ? data.length : null, sample: Array.isArray(data) ? data.slice(0, 1) : data };
+    } catch (err) {
+      results[label] = { date, error: err.message };
+    }
+  }
+  res.json(results);
+});
+
 app.post("/kitchen/items/:id/toggle", requireAuth, requireRole("kitchen"), (req, res) => {
   const item = db.prepare("SELECT * FROM items WHERE id = ?").get(req.params.id);
   if (item) {
