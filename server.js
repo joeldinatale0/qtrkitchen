@@ -570,7 +570,7 @@ setInterval(sendWeeklySummaryIfDue, 1000 * 60 * 60);
 setInterval(sendDailyShopReportsIfDue, 1000 * 60 * 60);
 setInterval(sendCookieBakeListIfDue, 1000 * 60 * 60);
 // Checked every 10 min (not hourly, like the jobs above) so a failed
-// attempt gets several retries within the 1am Melbourne hour itself, not
+// attempt gets several retries within the 3am Melbourne hour itself, not
 // just one shot per night — see runNightlySnapshotIfDue's own internal
 // retry-count/alert logic for when it gives up and emails instead.
 setInterval(() => runNightlySnapshotIfDue(db, sendEmail, DAILY_REPORT_EMAIL_TO), 1000 * 60 * 10);

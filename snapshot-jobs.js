@@ -332,14 +332,16 @@ async function snapshotShopDay(db, shopSlug, dateStr, { isBackfill = false } = {
 let nightlyRunInProgress = false;
 let lastRecheckDate = null; // guards the 3-day re-check to once per night
 
+const SNAPSHOT_HOUR = 3; // 3am Melbourne time — everything saved from yesterday
+
 // Called from a setInterval in server.js, same pattern as this app's other
-// *IfDue jobs — only actually runs work during the 1am Melbourne hour, and
+// *IfDue jobs — only actually runs work during the 3am Melbourne hour, and
 // only for shops/dates not already fully saved, so calling it often is safe.
 async function runNightlySnapshotIfDue(db, sendEmail, alertEmailTo) {
   const melbourneHour = Number(
     new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", hourCycle: "h23", hour: "2-digit" }).format(new Date())
   );
-  if (melbourneHour !== 1) return;
+  if (melbourneHour !== SNAPSHOT_HOUR) return;
   if (nightlyRunInProgress) return;
 
   const todayStr = todayMelbourneStr();
