@@ -2123,55 +2123,6 @@ app.post("/kitchen/items/:id/update", requireAuth, requireRole("kitchen"), (req,
 // TEMP: raw Tanda API shapes, for designing the permanent sales/labour store.
 // TEMP: check whether Tanda's /schedules endpoint works for past/future dates.
 // TEMP: broad sweep of Tanda API v2 endpoints with the new (fuller-scope) token.
-app.get("/kitchen/admin/debug-tanda-sweep", requireAuth, requireRole("kitchen"), async (req, res) => {
-  const TANDA_API_BASE = "https://my.tanda.co/api/v2";
-  const headers = { Authorization: `Bearer ${process.env.TANDA_ACCESS_TOKEN}` };
-  if (req.query.full) {
-    try {
-      const r = await fetch(`${TANDA_API_BASE}${req.query.full}`, { headers });
-      const data = await r.json();
-      return res.json(data);
-    } catch (err) {
-      return res.json({ error: err.message });
-    }
-  }
-  const candidates = [
-    "/award_templates",
-    "/award_templates/17",
-    "/departments",
-    "/positions",
-    "/qualifications",
-    "/teams",
-    "/locations",
-    "/leave_requests",
-    "/public_holidays",
-    "/pay_groups",
-    "/unavailabilities",
-    "/timesheets",
-    "/rosters",
-    "/expenses",
-    "/shift_swaps",
-  ];
-  const results = {};
-  for (const path of candidates) {
-    try {
-      const r = await fetch(`${TANDA_API_BASE}${path}`, { headers });
-      const text = await r.text();
-      let body;
-      try {
-        body = JSON.parse(text);
-        if (Array.isArray(body)) body = { count: body.length, sample: body.slice(0, 2) };
-      } catch {
-        body = text.slice(0, 200);
-      }
-      results[path] = { status: r.status, body };
-    } catch (err) {
-      results[path] = { error: err.message };
-    }
-  }
-  res.json(results);
-});
-
 app.post("/kitchen/items/:id/toggle", requireAuth, requireRole("kitchen"), (req, res) => {
   const item = db.prepare("SELECT * FROM items WHERE id = ?").get(req.params.id);
   if (item) {
