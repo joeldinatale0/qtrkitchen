@@ -22,9 +22,6 @@ const {
   buildCateringOrders,
   fetchTandaUsers,
   UBER_EATS_TRACKING_START_DATE,
-  fetchSquareOrders,
-  isUberEatsOrder,
-  melbourneDayRangeUtc,
 } = require("./shop-reports");
 const { createMcpRouter } = require("./mcp-server");
 const {
@@ -2662,23 +2659,6 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
-
-// TEMP: look up the most recent Uber Eats order's full raw detail (incl.
-// delivery_details.recipient) for a shop/day — remove once checked.
-app.get("/kitchen/admin/debug-recent-uber-order", requireAuth, requireRole("kitchen"), async (req, res) => {
-  try {
-    const slug = req.query.shop || "essendon";
-    const date = req.query.date || melbourneDateString();
-    const config = SHOP_INTEGRATIONS[slug];
-    if (!config) return res.json({ error: "shop not connected" });
-    const { startUtc, endUtc } = melbourneDayRangeUtc(date);
-    const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, startUtc, endUtc);
-    const uberOrders = orders.filter(isUberEatsOrder).sort((a, b) => b.created_at.localeCompare(a.created_at));
-    res.json({ count: uberOrders.length, mostRecent: uberOrders[0] || null });
-  } catch (err) {
-    res.json({ error: err.message });
-  }
-});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
