@@ -27,6 +27,7 @@ const {
   melbourneHourOf,
   summarizeSquareOrders,
   summarizeUberEatsOrders,
+  isUberEatsOrder,
   fetchLabourDataForShops,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
