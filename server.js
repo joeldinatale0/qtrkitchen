@@ -2628,6 +2628,52 @@ function parseManualCateringItems(text) {
     });
 }
 
+// TEMP: one-off admin fix for a specific bad order — scrap a shop's
+// category-specific order (e.g. paper goods) for one delivery date. Mirrors
+// the category scoping the shop-side POST /order/* handlers already use
+// (so food/cans items on the same shared order row, if any, are left
+// alone), and removes the whole order row if that empties it entirely.
+// Remove once used.
+app.post("/kitchen/admin/debug-delete-order", requireAuth, requireRole("kitchen"), (req, res) => {
+  const { slug, date, category } = req.body;
+  const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(slug);
+  if (!shop) return res.json({ error: "shop not found" });
+  const order = db.prepare("SELECT * FROM orders WHERE shop_id = ? AND delivery_date = ?").get(shop.id, date);
+  if (!order) return res.json({ error: "order not found" });
+
+  const categorySlug = category === "cans" ? "cans" : category === "paper" ? "paper" : null;
+  let deletedCount;
+  if (categorySlug) {
+    const result = db
+      .prepare(
+        `DELETE FROM order_items WHERE order_id = ? AND item_id IN (
+           SELECT i.id FROM items i JOIN categories c ON c.id = i.category_id WHERE c.slug = ?
+         )`
+      )
+      .run(order.id, categorySlug);
+    deletedCount = result.changes;
+  } else {
+    const result = db
+      .prepare(
+        `DELETE FROM order_items WHERE order_id = ? AND item_id IN (
+           SELECT i.id FROM items i LEFT JOIN categories c ON c.id = i.category_id
+           WHERE c.slug IS NULL OR (c.slug != 'paper' AND c.slug != 'cans')
+         )`
+      )
+      .run(order.id);
+    deletedCount = result.changes;
+  }
+
+  const remaining = db.prepare("SELECT COUNT(*) AS c FROM order_items WHERE order_id = ?").get(order.id).c;
+  let orderDeleted = false;
+  if (remaining === 0) {
+    db.prepare("DELETE FROM orders WHERE id = ?").run(order.id);
+    orderDeleted = true;
+  }
+
+  res.json({ orderId: order.id, deletedCount, remaining, orderDeleted });
+});
+
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(
