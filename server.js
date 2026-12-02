@@ -23,7 +23,7 @@ const {
   fetchTandaUsers,
   UBER_EATS_TRACKING_START_DATE,
 } = require("./shop-reports");
-const { createMcpRouter, searchSquareTransactions } = require("./mcp-server");
+const { createMcpRouter } = require("./mcp-server");
 const {
   runNightlySnapshotIfDue,
   runBackfill,
@@ -2659,24 +2659,6 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
-
-// TEMP: exercise search_square_transactions directly — remove once verified.
-app.get("/kitchen/admin/debug-search-square-transactions", requireAuth, requireRole("kitchen"), async (req, res) => {
-  try {
-    const shops = req.query.shops ? req.query.shops.split(",") : undefined;
-    const text = await searchSquareTransactions({
-      shops,
-      start: req.query.start,
-      end: req.query.end,
-      paymentType: req.query.paymentType || undefined,
-      limit: Number(req.query.limit) || 200,
-      offset: Number(req.query.offset) || 0,
-    });
-    res.type("text/plain").send(text);
-  } catch (err) {
-    res.json({ error: err.message, stack: err.stack });
-  }
-});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db

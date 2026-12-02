@@ -1885,4 +1885,4 @@ function createMcpRouter() {
   return router;
 }
 
-module.exports = { createMcpRouter, searchSquareTransactions };
+module.exports = { createMcpRouter };
