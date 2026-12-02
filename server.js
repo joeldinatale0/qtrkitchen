@@ -2348,6 +2348,9 @@ app.get("/kitchen/pnl", requireAuth, requireRole("kitchen"), async (req, res) =>
       cogsCoveragePct: report.cogsCoveragePct,
       isToday: report.isToday,
       reassignmentNotes: report.reassignmentNotes || [],
+      uberEatsNetSales: report.uberEatsNetSales,
+      uberEatsOrderCount: report.uberEatsOrderCount,
+      uberEatsPct: report.uberEatsPct,
     };
   }
 
@@ -2396,6 +2399,9 @@ async function buildDashboardData() {
           busiestHour: report.busiestHour,
           hourlySales,
           reassignmentNotes: report.reassignmentNotes || [],
+          uberEatsNetSales: report.uberEatsNetSales,
+          uberEatsOrderCount: report.uberEatsOrderCount,
+          uberEatsPct: report.uberEatsPct,
           error: null,
         };
       } catch (err) {

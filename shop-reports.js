@@ -212,6 +212,22 @@ function summarizeSquareOrders(orders, cogsMap) {
   };
 }
 
+// An Uber Eats order placed through a shop's Square account is tagged
+// source.name === "Uber Eats" — confirmed live against real Essendon data
+// (every other order has no `source` field at all). Already included in
+// netSales like any other order; this just picks out the subset.
+function isUberEatsOrder(order) {
+  return order.source?.name === "Uber Eats";
+}
+
+function summarizeUberEatsOrders(orders) {
+  const uberOrders = orders.filter(isUberEatsOrder);
+  return {
+    netSalesCents: uberOrders.reduce((s, o) => s + (o.total_money?.amount || 0), 0),
+    orderCount: uberOrders.length,
+  };
+}
+
 async function fetchTandaDepartmentIds(tandaLocationId) {
   const res = await fetch(`${TANDA_API_BASE}/departments`, { headers: tandaHeaders() });
   if (!res.ok) throw new Error(`Tanda departments failed: ${res.status} ${await res.text()}`);
@@ -370,6 +386,7 @@ async function buildDailyShopReport(db, shopSlug, shopName, addDays, overrideDat
   const cogsMap = COGS_BY_SHOP[shopSlug] || {};
   const today = summarizeSquareOrders(orders, cogsMap);
   const lastWeek = summarizeSquareOrders(lastWeekOrders, cogsMap);
+  const uberEats = summarizeUberEatsOrders(orders);
 
   // Revenue that doesn't come through Square (Uber Eats, other off-platform
   // income) but still counts toward the day's sales.
@@ -486,6 +503,9 @@ async function buildDailyShopReport(db, shopSlug, shopName, addDays, overrideDat
     lowestProducts: topProductEntries(today.productStats, 1000).slice(-5).reverse(),
     reassignmentNotes,
     hourlySales: today.hourly, // {hour: {sales, count}} — for the live dashboard's hourly bar chart
+    uberEatsNetSales: uberEats.netSalesCents / 100,
+    uberEatsOrderCount: uberEats.orderCount,
+    uberEatsPct: today.netSales ? ((uberEats.netSalesCents / 100) / today.netSales) * 100 : null,
   };
 }
 
@@ -1825,6 +1845,13 @@ function formatDailyReportEmail(report) {
     `  Average customer spend: ${money(report.avgSpend)}`,
     `  Discounts given: ${money(report.discounts)}`,
     `  Busiest sales hour: ${hourLabel(report.busiestHour)}`,
+    ...(report.uberEatsOrderCount > 0
+      ? [
+          `  Uber Eats (via Square): ${money(report.uberEatsNetSales)} across ${report.uberEatsOrderCount} order(s)${
+            report.uberEatsPct !== null ? ` — ${report.uberEatsPct.toFixed(1)}% of net sales` : ""
+          }`,
+        ]
+      : []),
     ``,
     `LABOUR`,
     `  Labour hours: ${report.labourHours.toFixed(2)}`,
@@ -1886,6 +1913,8 @@ module.exports = {
   melbourneHourOf,
   hourBucketsUtc,
   summarizeSquareOrders,
+  isUberEatsOrder,
+  summarizeUberEatsOrders,
   topProductEntries,
   cogsDisplayName,
   fetchTandaDepartmentIds,

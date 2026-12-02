@@ -26,6 +26,7 @@ const {
   melbourneDayRangeUtc,
   melbourneHourOf,
   summarizeSquareOrders,
+  summarizeUberEatsOrders,
   fetchLabourDataForShops,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
@@ -226,6 +227,8 @@ async function getSquareSalesData(shops, start, end) {
         discountsCents: r.discounts_cents,
         refundsCents: r.refunds_cents,
         transactionCount: r.transaction_count,
+        uberEatsNetSalesCents: r.uber_eats_net_sales_cents || 0,
+        uberEatsOrderCount: r.uber_eats_order_count || 0,
       });
     }
     for (const r of readSquareItemSales(db, reportingShops, start, historicalEnd)) {
@@ -267,6 +270,7 @@ async function getSquareSalesData(shops, start, end) {
       const orders = perShop[slug];
       if (!orders) continue;
       const s = summarizeSquareOrders(orders, {});
+      const uberEats = summarizeUberEatsOrders(orders);
       dayRows.push({
         shopSlug: slug,
         date: todayStr,
@@ -275,6 +279,8 @@ async function getSquareSalesData(shops, start, end) {
         discountsCents: Math.round(s.totalDiscounts * 100),
         refundsCents: 0, // live path doesn't fetch refunds — use search_square_refunds for today's refunds
         transactionCount: s.transactionCount,
+        uberEatsNetSalesCents: uberEats.netSalesCents,
+        uberEatsOrderCount: uberEats.orderCount,
       });
       for (const [name, stat] of Object.entries(s.productStats)) {
         itemRows.push({ shopSlug: slug, date: todayStr, name, variation: "", qty: stat.qty, revenueCents: Math.round(stat.revenue * 100) });
@@ -352,10 +358,16 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
     const netSales = rows.reduce((s, r) => s + r.netSalesCents, 0) / 100;
     const txCount = rows.reduce((s, r) => s + r.transactionCount, 0);
     const discounts = rows.reduce((s, r) => s + r.discountsCents, 0) / 100;
+    const uberEatsNetSales = rows.reduce((s, r) => s + (r.uberEatsNetSalesCents || 0), 0) / 100;
+    const uberEatsOrderCount = rows.reduce((s, r) => s + (r.uberEatsOrderCount || 0), 0);
+    const uberEatsSuffix =
+      uberEatsOrderCount > 0
+        ? ` (of which ${formatMoney(uberEatsNetSales)} via Uber Eats across ${uberEatsOrderCount} order(s))`
+        : "";
     lines.push(
       needles.length > 0
         ? `  ${ALL_SHOP_NAMES[slug] || slug}: ${formatMoney(netSales)} net sales, ${txCount} transactions`
-        : `  ${ALL_SHOP_NAMES[slug] || slug}: ${formatMoney(netSales)} net sales, ${txCount} transactions, ${formatMoney(discounts)} discounts`
+        : `  ${ALL_SHOP_NAMES[slug] || slug}: ${formatMoney(netSales)} net sales, ${txCount} transactions, ${formatMoney(discounts)} discounts${uberEatsSuffix}`
     );
   }
   lines.push("");
@@ -1340,7 +1352,7 @@ function getServer() {
             "SHOPS: essendon, highpoint, mooneeponds (= Quarter Two, display name used elsewhere), melbournecentral.",
             "melbournecentral has no Square/Tanda connection (no sales/labour/report data), but has invoices/orders/EOD cash like the others.",
             "",
-            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop.",
+            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) — already included in net sales, just shown separately too.",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
             "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",

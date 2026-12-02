@@ -16,6 +16,7 @@ const {
   hourBucketsUtc,
   fetchSquareOrders,
   fetchSquareRefunds,
+  isUberEatsOrder,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
   fetchTandaUsers,
@@ -54,6 +55,8 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
 
   let netSalesCents = 0;
   let discountsCents = 0;
+  let uberEatsNetSalesCents = 0;
+  let uberEatsOrderCount = 0;
   const itemMap = {};
   const hourMap = {};
   const itemHourMap = {};
@@ -64,6 +67,10 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
     const discCents = order.total_discount_money?.amount || 0;
     netSalesCents += totalCents;
     discountsCents += discCents;
+    if (isUberEatsOrder(order)) {
+      uberEatsNetSalesCents += totalCents;
+      uberEatsOrderCount += 1;
+    }
 
     const hour = melbourneHourOf(new Date(order.created_at));
     if (!hourMap[hour]) hourMap[hour] = { salesCents: 0, count: 0 };
@@ -102,9 +109,20 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
     db.prepare("DELETE FROM square_daily_totals WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
     db.prepare(
       `INSERT INTO square_daily_totals
-         (shop_slug, date, gross_sales_cents, net_sales_cents, discounts_cents, refunds_cents, transaction_count, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(shopSlug, dateStr, grossSalesCents, netSalesCents, discountsCents, refundsCents, orders.length, isBackfill ? "backfilled" : "live");
+         (shop_slug, date, gross_sales_cents, net_sales_cents, discounts_cents, refunds_cents, transaction_count, source, uber_eats_net_sales_cents, uber_eats_order_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      shopSlug,
+      dateStr,
+      grossSalesCents,
+      netSalesCents,
+      discountsCents,
+      refundsCents,
+      orders.length,
+      isBackfill ? "backfilled" : "live",
+      uberEatsNetSalesCents,
+      uberEatsOrderCount
+    );
 
     db.prepare("DELETE FROM square_item_sales WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
     const insertItem = db.prepare(

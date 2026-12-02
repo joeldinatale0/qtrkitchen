@@ -39,6 +39,13 @@
           <span>$<%= pnl.revenue.toFixed(2) %></span>
         </div>
 
+        <% if (pnl.uberEatsOrderCount > 0) { %>
+          <div style="display: flex; justify-content: space-between; color: var(--muted, #666); font-size: 0.9em; margin-top: -4px;">
+            <span>&nbsp;&nbsp;of which Uber Eats (<%= pnl.uberEatsOrderCount %> order<%= pnl.uberEatsOrderCount === 1 ? '' : 's' %>, <%= pnl.uberEatsPct.toFixed(1) %>%)</span>
+            <span>$<%= pnl.uberEatsNetSales.toFixed(2) %></span>
+          </div>
+        <% } %>
+
         <div style="display: flex; justify-content: space-between; color: var(--muted, #666);">
           <span>Less: COGS (<%= pnl.cogsPct !== null ? pnl.cogsPct.toFixed(1) + '%' : 'n/a' %>)</span>
           <span>&minus;$<%= pnl.cogs.toFixed(2) %></span>

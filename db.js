@@ -547,6 +547,14 @@ ensureColumn("eod_cash_sheets", "nights_cash_cents", "INTEGER");
 // consistency with every other shop's single Uber column.
 ensureColumn("eod_cash_sheets", "quartertwo_uber_cents", "INTEGER");
 ensureColumn("eod_cash_sheets", "melt_club_uber_cents", "INTEGER");
+// Uber Eats orders placed through a shop's own Square account (confirmed
+// live: Square tags these orders with source.name = "Uber Eats", distinct
+// from every other order which has no source field at all) — already
+// included in net_sales_cents like any other order, broken out here as its
+// own figure too. Unrelated to the manual eod_cash_sheets Uber fields above
+// (those are for shops whose Uber orders DON'T flow through Square).
+ensureColumn("square_daily_totals", "uber_eats_net_sales_cents", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("square_daily_totals", "uber_eats_order_count", "INTEGER NOT NULL DEFAULT 0");
 // stock_checks already existed (from the brief numeric-par version of this
 // feature) before "notes" was added to its CREATE TABLE statement above —
 // CREATE TABLE IF NOT EXISTS won't retrofit a column onto an existing

@@ -146,6 +146,15 @@
         : "No sales recorded yet today";
       card.appendChild(caption);
 
+      if (shop.uberEatsOrderCount > 0) {
+        var uberNote = document.createElement("div");
+        uberNote.className = "dash-note";
+        uberNote.textContent =
+          "Uber Eats (via Square): " + money(shop.uberEatsNetSales) + " across " + shop.uberEatsOrderCount +
+          " order" + (shop.uberEatsOrderCount === 1 ? "" : "s") + " (" + shop.uberEatsPct.toFixed(1) + "% of net sales)";
+        card.appendChild(uberNote);
+      }
+
       if (shop.reassignmentNotes && shop.reassignmentNotes.length) {
         shop.reassignmentNotes.forEach(function (n) {
           var note = document.createElement("div");
