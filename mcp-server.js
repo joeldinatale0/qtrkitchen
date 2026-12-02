@@ -484,6 +484,111 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
   return lines.join("\n");
 }
 
+// Square's tender types (CARD/CASH/WALLET/etc) describe HOW an order was
+// paid, but an Uber Eats order (source.name === "Uber Eats") is paid
+// through Uber, not through a Square tender the shop actually took — so
+// that's checked first and labelled distinctly, matching how Joel actually
+// thinks about it ("Uber Eats payment" vs "card" vs "cash").
+function classifyPaymentType(order) {
+  if (isUberEatsOrder(order)) return "Uber Eats payment";
+  const tenderTypes = (order.tenders || []).map((t) => t.type).filter(Boolean);
+  if (tenderTypes.length === 0) return "(no payment recorded)";
+  const labels = tenderTypes.map((t) => {
+    if (t === "CARD") return "card";
+    if (t === "CASH") return "cash";
+    if (t === "WALLET") return "wallet";
+    if (t === "BANK_ACCOUNT") return "bank account";
+    if (t === "BUY_NOW_PAY_LATER") return "buy now pay later";
+    if (t === "OTHER") return "other";
+    return t.toLowerCase();
+  });
+  return [...new Set(labels)].join(" + ");
+}
+
+// Live, itemised transaction lookup — always calls Square directly for the
+// requested range (there's no permanent store for this level of detail,
+// only the aggregated day/hour/item tables), so a long range is slower than
+// every other search_* tool here. For "what did we make on Uber Eats" over
+// any range, prefer search_square_sales (reads the saved daily totals,
+// instant) — this tool is for looking at individual transactions.
+async function searchSquareTransactions({ shops, start, end, paymentType, limit, offset }) {
+  if (!validDateRange(start, end)) return "Invalid date range — start must be <= end, both YYYY-MM-DD.";
+  const resolvedShops = resolveShops(shops);
+  const { startUtc } = melbourneDayRangeUtc(start);
+  const { endUtc } = melbourneDayRangeUtc(end);
+
+  const lines = [`SQUARE TRANSACTIONS — ${start} to ${end} (Melbourne time)`, ""];
+  const allTx = [];
+  for (const orderingSlug of resolvedShops) {
+    const reportingSlug = toReportingSlug(orderingSlug);
+    const config = SHOP_INTEGRATIONS[reportingSlug];
+    if (!config) {
+      lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: Square not connected for this shop)`);
+      continue;
+    }
+    if (!process.env[config.squareTokenEnvVar]) {
+      lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: Square access token missing)`);
+      continue;
+    }
+    try {
+      const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, startUtc, endUtc);
+      for (const o of orders) {
+        const items = (o.line_items || [])
+          .map((li) => `${(li.name || "").trim()}${li.variation_name ? ` (${li.variation_name})` : ""} x${li.quantity}`)
+          .join(", ");
+        allTx.push({
+          shop: ALL_SHOP_NAMES[orderingSlug] || orderingSlug,
+          dateTime: melbourneDateTimeStrOf(new Date(o.created_at)),
+          createdAt: o.created_at,
+          totalCents: o.total_money?.amount || 0,
+          discountCents: o.total_discount_money?.amount || 0,
+          items: items || "(no line items)",
+          paymentType: classifyPaymentType(o),
+        });
+      }
+    } catch (err) {
+      lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: ${err.message})`);
+    }
+  }
+  lines.push("");
+
+  const filtered = paymentType
+    ? allTx.filter((t) => t.paymentType.toLowerCase().includes(String(paymentType).toLowerCase()))
+    : allTx;
+  filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt)); // most recent first, matching Square's own transactions screen
+
+  if (filtered.length === 0) {
+    lines.push("No transactions found for that range" + (paymentType ? ` matching payment type "${paymentType}"` : "") + ".");
+    return withCurrency(lines.join("\n"));
+  }
+
+  const totalAmount = filtered.reduce((s, t) => s + t.totalCents, 0) / 100;
+  lines.push(`Total: ${formatMoney(totalAmount)} across ${filtered.length} transaction(s)${paymentType ? ` matching "${paymentType}"` : ""}.`, "");
+
+  const byPaymentType = {};
+  for (const t of filtered) {
+    if (!byPaymentType[t.paymentType]) byPaymentType[t.paymentType] = { count: 0, cents: 0 };
+    byPaymentType[t.paymentType].count += 1;
+    byPaymentType[t.paymentType].cents += t.totalCents;
+  }
+  lines.push("By payment type:");
+  for (const [type, s] of Object.entries(byPaymentType).sort((a, b) => b[1].cents - a[1].cents)) {
+    lines.push(`  ${type}: ${formatMoney(s.cents / 100)} across ${s.count} transaction(s)`);
+  }
+  lines.push("");
+
+  const p = paginate(filtered, limit, offset);
+  lines.push("Transactions (most recent first):");
+  for (const t of p.page) {
+    lines.push(
+      `  ${t.dateTime} — ${t.shop} — ${formatMoney(t.totalCents / 100)} — ${t.items} — discount: ${formatMoney(t.discountCents / 100)} — ${t.paymentType}`
+    );
+  }
+  lines.push(paginationFooter(p));
+
+  return withCurrency(lines.join("\n"));
+}
+
 async function searchSquareRefunds({ shops, start, end, limit, offset }) {
   if (!validDateRange(start, end)) return "Invalid date range — start must be <= end, both YYYY-MM-DD.";
   const resolvedShops = resolveShops(shops);
@@ -1354,6 +1459,7 @@ function getServer() {
             "",
             "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) — already included in net sales, just shown separately too.",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
+            "- search_square_transactions: itemised list of every Square transaction in a shop/date range (time, total, items, discount, payment type incl. \"Uber Eats payment\") — always live (not in the snapshot store), so slower over a long range than search_square_sales.",
             "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
             "- get_todays_labour_progress: today only — hours/cost worked so far vs full-day rostered hours (Tanda's schedule has no $ cost, so rostered is hours-only), labour % vs sales so far.",
@@ -1414,6 +1520,26 @@ function getServer() {
       inputSchema: { shops: shopsField, start: startField, end: endField, limit: limitField, offset: offsetField },
     },
     async (args) => ({ content: [{ type: "text", text: await searchSquareRefunds(args) }] })
+  );
+
+  server.registerTool(
+    "search_square_transactions",
+    {
+      description:
+        "Itemised Square transaction lookup — every individual order in a shop/date range (including today, live), each with its time, total, line items, discount, and payment type (\"Uber Eats payment\", \"card\", \"cash\", etc — an Uber Eats order is labelled by that, not by a Square tender, since Uber pays the shop, not a card/cash tender taken at register). Always calls Square directly (no saved snapshot for this level of detail), so a long range is slower than other search_* tools — for just a day's or range's Uber Eats total/order count, use search_square_sales instead (instant, reads the saved daily totals). Read-only.",
+      inputSchema: {
+        shops: shopsField,
+        start: startField,
+        end: endField,
+        paymentType: z
+          .string()
+          .optional()
+          .describe('Filter to transactions whose payment type contains this (case-insensitive) — e.g. "uber" for Uber Eats only, "card", "cash". Omit for all.'),
+        limit: limitField,
+        offset: offsetField,
+      },
+    },
+    async (args) => ({ content: [{ type: "text", text: await searchSquareTransactions(args) }] })
   );
 
   server.registerTool(
@@ -1758,4 +1884,4 @@ function createMcpRouter() {
   return router;
 }
 
-module.exports = { createMcpRouter };
+module.exports = { createMcpRouter, searchSquareTransactions };
