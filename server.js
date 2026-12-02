@@ -21,8 +21,6 @@ const {
   formatNaturalSearchEmail,
   buildCateringOrders,
   fetchTandaUsers,
-  fetchSquareOrders,
-  melbourneDayRangeUtc,
 } = require("./shop-reports");
 const { createMcpRouter } = require("./mcp-server");
 const {
@@ -2629,30 +2627,6 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
-
-// TEMP: inspect raw Square order fields for Essendon to see how an Uber Eats
-// order (via the new Square<->Uber Eats integration) actually looks —
-// specifically whether `source.name` or similar identifies the channel.
-// Remove once investigated.
-app.get("/kitchen/admin/debug-essendon-order-sources", requireAuth, requireRole("kitchen"), async (req, res) => {
-  try {
-    const config = SHOP_INTEGRATIONS.essendon;
-    const days = Number(req.query.days) || 7;
-    const end = new Date();
-    const start = new Date(end.getTime() - days * 24 * 60 * 60 * 1000);
-    const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, start, end);
-    const bySource = {};
-    for (const o of orders) {
-      const sourceName = o.source?.name || "(no source)";
-      if (!bySource[sourceName]) bySource[sourceName] = { count: 0, sample: null };
-      bySource[sourceName].count += 1;
-      if (!bySource[sourceName].sample) bySource[sourceName].sample = o;
-    }
-    res.json({ totalOrders: orders.length, bySource });
-  } catch (err) {
-    res.json({ error: err.message });
-  }
-});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
