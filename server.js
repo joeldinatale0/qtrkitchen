@@ -2779,6 +2779,73 @@ app.get("/kitchen/admin/debug-catering-by-event-date", requireAuth, requireRole(
   res.json({ manualOrders, squareOrders, squareError });
 });
 
+// TEMP: lets admin backfill a Grab n Go (cans) order for a past or
+// today's delivery date — the real POST /order/grab-n-go requires a shop
+// session and a future date, since shops normally order a day ahead. This
+// is for entering what a shop actually got delivered when no order was
+// placed through the normal flow. Mirrors that handler's own logic exactly
+// (delete+reinsert only the cans-category items on an existing order,
+// otherwise create one) so the result is indistinguishable from a normal
+// order once saved. Remove this route once the backfill it's needed for is
+// done.
+app.post("/kitchen/admin/debug-create-cans-order", requireAuth, requireRole("kitchen"), (req, res) => {
+  const { shop_slug, delivery_date, placed_by } = req.body;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(delivery_date || "")) return res.status(400).json({ error: "bad delivery_date" });
+  const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(shop_slug);
+  if (!shop) return res.status(404).json({ error: "shop not found" });
+
+  let qtyByName;
+  try {
+    qtyByName = JSON.parse(req.body.items || "{}");
+  } catch (err) {
+    return res.status(400).json({ error: "bad items JSON" });
+  }
+
+  const cansItems = db
+    .prepare(
+      `SELECT i.* FROM items i JOIN categories c ON c.id = i.category_id
+       WHERE i.active = 1 AND (i.shop_id IS NULL OR i.shop_id = ?) AND c.slug = 'cans'`
+    )
+    .all(shop.id);
+
+  let order = db.prepare("SELECT * FROM orders WHERE shop_id = ? AND delivery_date = ?").get(shop.id, delivery_date);
+  if (order) {
+    db.prepare(
+      `DELETE FROM order_items WHERE order_id = ? AND item_id IN (
+         SELECT i.id FROM items i JOIN categories c ON c.id = i.category_id WHERE c.slug = 'cans'
+       )`
+    ).run(order.id);
+    db.prepare("UPDATE orders SET updated_at = CURRENT_TIMESTAMP, placed_by = ? WHERE id = ?").run(
+      placed_by || "Joel (admin backfill)",
+      order.id
+    );
+  } else {
+    const { lastInsertRowid } = db
+      .prepare("INSERT INTO orders (shop_id, delivery_date, is_late, placed_by) VALUES (?, ?, 0, ?)")
+      .run(shop.id, delivery_date, placed_by || "Joel (admin backfill)");
+    order = { id: lastInsertRowid };
+  }
+
+  const insertOrderItem = db.prepare(
+    "INSERT INTO order_items (order_id, item_id, name, unit, quantity, current_stock, note) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  );
+  const applied = [];
+  const notFound = [];
+  for (const [name, qty] of Object.entries(qtyByName)) {
+    const item = cansItems.find((i) => i.name.toLowerCase() === name.toLowerCase());
+    if (!item) {
+      notFound.push(name);
+      continue;
+    }
+    const q = Number(qty) || 0;
+    if (q > 0) {
+      insertOrderItem.run(order.id, item.id, item.name, item.unit, q, null, null);
+      applied.push({ name: item.name, qty: q });
+    }
+  }
+  res.json({ ok: true, shop: shop.name, deliveryDate: delivery_date, orderId: order.id, applied, notFound });
+});
+
 app.post("/kitchen/catering/add", requireAuth, requireRole("kitchen"), (req, res) => {
   const { customer_name, phone, email, event_date, fulfillment, address, notes, items_text, total } = req.body;
 
