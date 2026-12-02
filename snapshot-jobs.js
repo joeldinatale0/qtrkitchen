@@ -17,6 +17,7 @@ const {
   fetchSquareOrders,
   fetchSquareRefunds,
   isUberEatsOrder,
+  UBER_EATS_TRACKING_START_DATE,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
   fetchTandaUsers,
@@ -67,7 +68,7 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
     const discCents = order.total_discount_money?.amount || 0;
     netSalesCents += totalCents;
     discountsCents += discCents;
-    if (isUberEatsOrder(order)) {
+    if (dateStr >= UBER_EATS_TRACKING_START_DATE && isUberEatsOrder(order)) {
       uberEatsNetSalesCents += totalCents;
       uberEatsOrderCount += 1;
     }

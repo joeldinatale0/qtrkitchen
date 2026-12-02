@@ -21,6 +21,7 @@ const {
   formatNaturalSearchEmail,
   buildCateringOrders,
   fetchTandaUsers,
+  UBER_EATS_TRACKING_START_DATE,
 } = require("./shop-reports");
 const { createMcpRouter } = require("./mcp-server");
 const {
@@ -1838,6 +1839,31 @@ app.get("/kitchen/shop/:slug/cogs", requireAuth, requireRole("kitchen"), (req, r
     .sort((a, b) => a.name.localeCompare(b.name));
 
   res.render("kitchen-shop-cogs", { shop, items });
+});
+
+// Uber Eats sales placed through Square (see the uber_eats_* columns on
+// square_daily_totals, written nightly by snapshotSquareDay) — separate
+// from the manual eod_cash_sheets Uber field used by shops whose Uber
+// orders don't flow through Square. Only counts from the day the
+// integration was actually turned on (UBER_EATS_TRACKING_START_DATE in
+// shop-reports.js), even though Square itself tags some earlier orders too.
+app.get("/kitchen/shop/:slug/uber-sales", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(req.params.slug);
+  if (!shop) return res.status(404).send("Shop not found");
+
+  const reportingSlug = shop.slug === "mooneeponds" ? "quartertwo" : shop.slug;
+  const connected = Boolean(SHOP_INTEGRATIONS[reportingSlug]);
+  const rows = connected
+    ? db
+        .prepare(
+          `SELECT date, net_sales_cents, uber_eats_net_sales_cents, uber_eats_order_count
+           FROM square_daily_totals WHERE shop_slug = ? AND date >= ?
+           ORDER BY date DESC LIMIT 60`
+        )
+        .all(reportingSlug, UBER_EATS_TRACKING_START_DATE)
+    : [];
+
+  res.render("kitchen-shop-uber-sales", { shop, rows, connected, trackingStartDate: UBER_EATS_TRACKING_START_DATE });
 });
 
 // Staff PINs — the real front door for shop-side login (see /staff-login).

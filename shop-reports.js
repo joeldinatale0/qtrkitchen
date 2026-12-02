@@ -220,7 +220,21 @@ function isUberEatsOrder(order) {
   return order.source?.name === "Uber Eats";
 }
 
-function summarizeUberEatsOrders(orders) {
+// Square itself tags some orders placed before this date as Uber Eats too
+// (confirmed on real data — Essendon and even one at Highpoint, predating
+// any deliberate link), but Joel only wants Uber Eats figures counted from
+// the day he actually turned the integration on — not retroactively. Update
+// this (or make it per-shop) if another shop links Uber Eats on a different
+// date and historical figures matter there too.
+const UBER_EATS_TRACKING_START_DATE = "2026-12-02";
+
+// dateStr is the day these orders belong to — pass it whenever known (every
+// real caller summarizes one specific day) so the cutoff above applies
+// everywhere consistently; omitting it skips the cutoff entirely.
+function summarizeUberEatsOrders(orders, dateStr) {
+  if (dateStr && dateStr < UBER_EATS_TRACKING_START_DATE) {
+    return { netSalesCents: 0, orderCount: 0 };
+  }
   const uberOrders = orders.filter(isUberEatsOrder);
   return {
     netSalesCents: uberOrders.reduce((s, o) => s + (o.total_money?.amount || 0), 0),
@@ -386,7 +400,7 @@ async function buildDailyShopReport(db, shopSlug, shopName, addDays, overrideDat
   const cogsMap = COGS_BY_SHOP[shopSlug] || {};
   const today = summarizeSquareOrders(orders, cogsMap);
   const lastWeek = summarizeSquareOrders(lastWeekOrders, cogsMap);
-  const uberEats = summarizeUberEatsOrders(orders);
+  const uberEats = summarizeUberEatsOrders(orders, dateStr);
 
   // Revenue that doesn't come through Square (Uber Eats, other off-platform
   // income) but still counts toward the day's sales.
@@ -1836,22 +1850,16 @@ function formatDailyReportEmail(report) {
       : null,
     ``,
     `SALES`,
-    `  Total net sales: ${money(report.netSales)}${
+    `  Total sales: ${money(report.netSales)}${
       report.otherRevenue ? ` (includes ${money(report.otherRevenue)} off-platform: ${report.otherRevenueNote})` : ""
     }`,
+    ...(report.uberEatsOrderCount > 0 ? [`  Uber sales: ${money(report.uberEatsNetSales)}`] : []),
     `  vs daily target (${money(report.targetDollars || 0)}): ${vsTarget}`,
     `  vs same day last week (${money(report.lastWeekNetSales)}): ${vsLastWeek}`,
     `  Total transactions: ${report.transactionCount}`,
     `  Average customer spend: ${money(report.avgSpend)}`,
     `  Discounts given: ${money(report.discounts)}`,
     `  Busiest sales hour: ${hourLabel(report.busiestHour)}`,
-    ...(report.uberEatsOrderCount > 0
-      ? [
-          `  Uber Eats (via Square): ${money(report.uberEatsNetSales)} across ${report.uberEatsOrderCount} order(s)${
-            report.uberEatsPct !== null ? ` — ${report.uberEatsPct.toFixed(1)}% of net sales` : ""
-          }`,
-        ]
-      : []),
     ``,
     `LABOUR`,
     `  Labour hours: ${report.labourHours.toFixed(2)}`,
@@ -1915,6 +1923,7 @@ module.exports = {
   summarizeSquareOrders,
   isUberEatsOrder,
   summarizeUberEatsOrders,
+  UBER_EATS_TRACKING_START_DATE,
   topProductEntries,
   cogsDisplayName,
   fetchTandaDepartmentIds,

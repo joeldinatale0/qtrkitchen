@@ -270,7 +270,7 @@ async function getSquareSalesData(shops, start, end) {
       const orders = perShop[slug];
       if (!orders) continue;
       const s = summarizeSquareOrders(orders, {});
-      const uberEats = summarizeUberEatsOrders(orders);
+      const uberEats = summarizeUberEatsOrders(orders, todayStr);
       dayRows.push({
         shopSlug: slug,
         date: todayStr,
