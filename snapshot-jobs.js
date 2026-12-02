@@ -17,6 +17,7 @@ const {
   fetchSquareOrders,
   fetchSquareRefunds,
   isUberEatsOrder,
+  classifyPaymentType,
   UBER_EATS_TRACKING_START_DATE,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
@@ -62,16 +63,43 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
   const hourMap = {};
   const itemHourMap = {};
   const discountMap = {};
+  const uberItemMap = {};
+  const transactionRows = [];
 
   for (const order of orders) {
     const totalCents = order.total_money?.amount || 0;
     const discCents = order.total_discount_money?.amount || 0;
     netSalesCents += totalCents;
     discountsCents += discCents;
-    if (dateStr >= UBER_EATS_TRACKING_START_DATE && isUberEatsOrder(order)) {
+    // taggedUber is Square's own raw tag (source.name === "Uber Eats"),
+    // stored as-is on the transaction row. isUberForTracking additionally
+    // applies the cutoff date (see UBER_EATS_TRACKING_START_DATE) — only
+    // that gated version feeds the uber_eats_* daily totals and the
+    // best/worst-seller item breakdown, matching the deliberate decision
+    // not to count Uber Eats figures from before a shop actually turned the
+    // integration on.
+    const taggedUber = isUberEatsOrder(order);
+    const isUberForTracking = dateStr >= UBER_EATS_TRACKING_START_DATE && taggedUber;
+    if (isUberForTracking) {
       uberEatsNetSalesCents += totalCents;
       uberEatsOrderCount += 1;
     }
+
+    const orderItems = (order.line_items || []).map((li) => ({
+      name: (li.name || "").trim(),
+      variation: li.variation_name || "",
+      qty: Number(li.quantity) || 0,
+      revenueCents: li.total_money?.amount || 0,
+    }));
+    transactionRows.push({
+      orderId: order.id,
+      createdAt: order.created_at,
+      totalCents,
+      discountCents: discCents,
+      paymentType: classifyPaymentType(order),
+      isUber: taggedUber,
+      itemsJson: JSON.stringify(orderItems),
+    });
 
     const hour = melbourneHourOf(new Date(order.created_at));
     if (!hourMap[hour]) hourMap[hour] = { salesCents: 0, count: 0 };
@@ -97,6 +125,12 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
       if (!itemHourMap[hourKey]) itemHourMap[hourKey] = { hour, name, variation, qty: 0, revenueCents: 0 };
       itemHourMap[hourKey].qty += qty;
       itemHourMap[hourKey].revenueCents += revenueCents;
+
+      if (isUberForTracking) {
+        if (!uberItemMap[key]) uberItemMap[key] = { name, variation, qty: 0, revenueCents: 0 };
+        uberItemMap[key].qty += qty;
+        uberItemMap[key].revenueCents += revenueCents;
+      }
     }
   }
   const refundsCents = refunds.reduce((s, r) => s + (r.amount_money?.amount || 0), 0);
@@ -146,6 +180,22 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
     db.prepare("DELETE FROM square_discounts WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
     const insertDisc = db.prepare("INSERT INTO square_discounts (shop_slug, date, discount_name, amount_cents) VALUES (?, ?, ?, ?)");
     for (const [name, amt] of Object.entries(discountMap)) insertDisc.run(shopSlug, dateStr, name, amt);
+
+    db.prepare("DELETE FROM square_uber_item_sales WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
+    const insertUberItem = db.prepare(
+      "INSERT INTO square_uber_item_sales (shop_slug, date, item_name, variation_name, quantity, net_revenue_cents) VALUES (?, ?, ?, ?, ?, ?)"
+    );
+    for (const it of Object.values(uberItemMap)) insertUberItem.run(shopSlug, dateStr, it.name, it.variation, it.qty, it.revenueCents);
+
+    db.prepare("DELETE FROM square_transactions WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
+    const insertTx = db.prepare(
+      `INSERT INTO square_transactions
+         (shop_slug, order_id, date, created_at, total_cents, discount_cents, payment_type, is_uber_eats, items_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const t of transactionRows) {
+      insertTx.run(shopSlug, t.orderId, dateStr, t.createdAt, t.totalCents, t.discountCents, t.paymentType, t.isUber ? 1 : 0, t.itemsJson);
+    }
   });
   tx();
 }
@@ -541,6 +591,20 @@ function readSquareDiscounts(db, shopSlugs, start, end) {
     .all(...shopSlugs, start, end);
 }
 
+function readSquareUberItemSales(db, shopSlugs, start, end) {
+  const placeholders = shopSlugs.map(() => "?").join(",");
+  return db
+    .prepare(`SELECT * FROM square_uber_item_sales WHERE shop_slug IN (${placeholders}) AND date >= ? AND date <= ?`)
+    .all(...shopSlugs, start, end);
+}
+
+function readSquareTransactions(db, shopSlugs, start, end) {
+  const placeholders = shopSlugs.map(() => "?").join(",");
+  return db
+    .prepare(`SELECT * FROM square_transactions WHERE shop_slug IN (${placeholders}) AND date >= ? AND date <= ? ORDER BY created_at`)
+    .all(...shopSlugs, start, end);
+}
+
 function readTandaShiftsSaved(db, shopSlugs, start, end) {
   const placeholders = shopSlugs.map(() => "?").join(",");
   return db
@@ -648,6 +712,8 @@ module.exports = {
   readSquareHourlySales,
   readSquareItemHourlySales,
   readSquareDiscounts,
+  readSquareUberItemSales,
+  readSquareTransactions,
   readTandaShiftsSaved,
   readTandaDailyLabour,
   readTandaHourlyLabour,

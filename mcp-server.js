@@ -28,6 +28,7 @@ const {
   summarizeSquareOrders,
   summarizeUberEatsOrders,
   isUberEatsOrder,
+  classifyPaymentType,
   fetchLabourDataForShops,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
@@ -55,6 +56,8 @@ const {
   readSquareItemSales,
   readSquareHourlySales,
   readSquareItemHourlySales,
+  readSquareUberItemSales,
+  readSquareTransactions,
   readTandaShiftsSaved,
   readTandaDailyLabour,
   readTandaHourlyLabour,
@@ -485,73 +488,101 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
   return lines.join("\n");
 }
 
-// Square's tender types (CARD/CASH/WALLET/etc) describe HOW an order was
-// paid, but an Uber Eats order (source.name === "Uber Eats") is paid
-// through Uber, not through a Square tender the shop actually took — so
-// that's checked first and labelled distinctly, matching how Joel actually
-// thinks about it ("Uber Eats payment" vs "card" vs "cash").
-function classifyPaymentType(order) {
-  if (isUberEatsOrder(order)) return "Uber Eats payment";
-  const tenderTypes = (order.tenders || []).map((t) => t.type).filter(Boolean);
-  if (tenderTypes.length === 0) return "(no payment recorded)";
-  const labels = tenderTypes.map((t) => {
-    if (t === "CARD") return "card";
-    if (t === "CASH") return "cash";
-    if (t === "WALLET") return "wallet";
-    if (t === "BANK_ACCOUNT") return "bank account";
-    if (t === "BUY_NOW_PAY_LATER") return "buy now pay later";
-    if (t === "OTHER") return "other";
-    return t.toLowerCase();
-  });
-  return [...new Set(labels)].join(" + ");
+// The permanent-store read path for transaction-level detail: historical
+// days (everything before today) come from square_transactions, saved by
+// the nightly snapshot job (see snapshot-jobs.js) — instant, no Square call.
+// Only TODAY, if it's in range, goes live. Mirrors getSquareSalesData's
+// split above, just for itemised transactions instead of aggregates.
+async function getSquareTransactionsData(shops, start, end) {
+  const todayStr = todayMelbourneStr();
+  const historicalEnd = end < todayStr ? end : addDaysISO(todayStr, -1);
+  const needsLiveToday = start <= todayStr && todayStr <= end;
+  const errors = {};
+  const rows = [];
+
+  if (start <= historicalEnd) {
+    const reportingShops = shops.map(toReportingSlug);
+    for (const r of readSquareTransactions(db, reportingShops, start, historicalEnd)) {
+      const orderingSlug = fromReportingSlug(r.shop_slug);
+      if (!shops.includes(orderingSlug)) continue;
+      let items;
+      try {
+        items = JSON.parse(r.items_json);
+      } catch {
+        items = [];
+      }
+      rows.push({
+        shop: ALL_SHOP_NAMES[orderingSlug] || orderingSlug,
+        dateTime: melbourneDateTimeStrOf(new Date(r.created_at)),
+        createdAt: r.created_at,
+        totalCents: r.total_cents,
+        discountCents: r.discount_cents,
+        items:
+          items.map((it) => `${it.name}${it.variation ? ` (${it.variation})` : ""} x${it.qty}`).join(", ") ||
+          "(no line items)",
+        paymentType: r.payment_type,
+      });
+    }
+  }
+
+  if (needsLiveToday) {
+    const { startUtc } = melbourneDayRangeUtc(todayStr);
+    const { endUtc } = melbourneDayRangeUtc(todayStr);
+    for (const orderingSlug of shops) {
+      const reportingSlug = toReportingSlug(orderingSlug);
+      const config = SHOP_INTEGRATIONS[reportingSlug];
+      if (!config) {
+        errors[orderingSlug] = "Square not connected for this shop";
+        continue;
+      }
+      if (!process.env[config.squareTokenEnvVar]) {
+        errors[orderingSlug] = "Square access token missing";
+        continue;
+      }
+      try {
+        const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, startUtc, endUtc);
+        for (const o of orders) {
+          const items = (o.line_items || [])
+            .map((li) => `${(li.name || "").trim()}${li.variation_name ? ` (${li.variation_name})` : ""} x${li.quantity}`)
+            .join(", ");
+          rows.push({
+            shop: ALL_SHOP_NAMES[orderingSlug] || orderingSlug,
+            dateTime: melbourneDateTimeStrOf(new Date(o.created_at)),
+            createdAt: o.created_at,
+            totalCents: o.total_money?.amount || 0,
+            discountCents: o.total_discount_money?.amount || 0,
+            items: items || "(no line items)",
+            paymentType: classifyPaymentType(o),
+          });
+        }
+      } catch (err) {
+        errors[orderingSlug] = err.message;
+      }
+    }
+  }
+
+  return {
+    rows,
+    errors,
+    note: needsLiveToday
+      ? "Today's transactions are live from Square; every earlier date is from the saved snapshot store."
+      : "All transactions are from the saved snapshot store (instant — no live Square call for this range).",
+  };
 }
 
-// Live, itemised transaction lookup — always calls Square directly for the
-// requested range (there's no permanent store for this level of detail,
-// only the aggregated day/hour/item tables), so a long range is slower than
-// every other search_* tool here. For "what did we make on Uber Eats" over
-// any range, prefer search_square_sales (reads the saved daily totals,
-// instant) — this tool is for looking at individual transactions.
+// Itemised transaction lookup — reads the permanent snapshot store for any
+// past date (instant), and only calls Square live for today. For "what did
+// we make on Uber Eats" over any range, prefer search_square_sales (reads
+// the saved daily totals) — this tool is for looking at individual
+// transactions.
 async function searchSquareTransactions({ shops, start, end, paymentType, limit, offset }) {
   if (!validDateRange(start, end)) return "Invalid date range — start must be <= end, both YYYY-MM-DD.";
   const resolvedShops = resolveShops(shops);
-  const { startUtc } = melbourneDayRangeUtc(start);
-  const { endUtc } = melbourneDayRangeUtc(end);
 
-  const lines = [`SQUARE TRANSACTIONS — ${start} to ${end} (Melbourne time)`, ""];
-  const allTx = [];
-  for (const orderingSlug of resolvedShops) {
-    const reportingSlug = toReportingSlug(orderingSlug);
-    const config = SHOP_INTEGRATIONS[reportingSlug];
-    if (!config) {
-      lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: Square not connected for this shop)`);
-      continue;
-    }
-    if (!process.env[config.squareTokenEnvVar]) {
-      lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: Square access token missing)`);
-      continue;
-    }
-    try {
-      const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, startUtc, endUtc);
-      for (const o of orders) {
-        const items = (o.line_items || [])
-          .map((li) => `${(li.name || "").trim()}${li.variation_name ? ` (${li.variation_name})` : ""} x${li.quantity}`)
-          .join(", ");
-        allTx.push({
-          shop: ALL_SHOP_NAMES[orderingSlug] || orderingSlug,
-          dateTime: melbourneDateTimeStrOf(new Date(o.created_at)),
-          createdAt: o.created_at,
-          totalCents: o.total_money?.amount || 0,
-          discountCents: o.total_discount_money?.amount || 0,
-          items: items || "(no line items)",
-          paymentType: classifyPaymentType(o),
-        });
-      }
-    } catch (err) {
-      lines.push(`(${ALL_SHOP_NAMES[orderingSlug] || orderingSlug}: ${err.message})`);
-    }
-  }
-  lines.push("");
+  const { rows: allTx, errors, note } = await getSquareTransactionsData(resolvedShops, start, end);
+  const lines = [`SQUARE TRANSACTIONS — ${start} to ${end} (Melbourne time)`, `(${note})`, ""];
+  for (const [slug, msg] of Object.entries(errors)) lines.push(`(${ALL_SHOP_NAMES[slug] || slug}: ${msg})`);
+  if (Object.keys(errors).length) lines.push("");
 
   const filtered = paymentType
     ? allTx.filter((t) => t.paymentType.toLowerCase().includes(String(paymentType).toLowerCase()))
@@ -1460,7 +1491,8 @@ function getServer() {
             "",
             "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) — already included in net sales, just shown separately too.",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
-            "- search_square_transactions: itemised list of every Square transaction in a shop/date range (time, total, items, discount, payment type incl. \"Uber Eats payment\") — always live (not in the snapshot store), so slower over a long range than search_square_sales.",
+            "- search_square_transactions: itemised list of every Square transaction in a shop/date range (time, total, items, discount, payment type incl. \"Uber Eats payment\"). Past dates are instant (saved in square_transactions by the nightly snapshot job), today is live.",
+            "- square_uber_item_sales (query_database table, not its own tool): per-shop per-day item sales via Uber Eats only (item_name, variation_name, quantity, net_revenue_cents) — from UBER_EATS_TRACKING_START_DATE onward. Sum/sort this over a date range to answer \"what sells best/worst on Uber Eats at X\" — query_database can do that directly.",
             "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
             "- get_todays_labour_progress: today only — hours/cost worked so far vs full-day rostered hours (Tanda's schedule has no $ cost, so rostered is hours-only), labour % vs sales so far.",

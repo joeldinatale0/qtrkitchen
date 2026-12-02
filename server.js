@@ -35,6 +35,7 @@ const {
   getStaffReassignments,
   setStaffReassignment,
   removeStaffReassignment,
+  readSquareUberItemSales,
 } = require("./snapshot-jobs");
 const { runLabourAudit, getLabourAuditStatus } = require("./labour-audit");
 
@@ -286,7 +287,7 @@ async function sendWeeklySummaryIfDue() {
   const weekStart = addDays(today, -6);
   const weekEnd = today;
 
-  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop'").all();
+  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral'").all();
 
   for (const shop of shops) {
     const already = db
@@ -732,7 +733,7 @@ app.get("/", (req, res) => {
     return res.redirect("/choose-ordering");
   }
   const shops = db
-    .prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name")
+    .prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name")
     .all();
   const kitchen = db.prepare("SELECT * FROM users WHERE role = 'kitchen'").get();
   res.render("home", { shops, kitchen });
@@ -806,7 +807,7 @@ app.post("/staff-login", staffPinLimiter, (req, res) => {
 
 app.get("/staff-login/choose-store", (req, res) => {
   if (!req.session.staffMember) return res.redirect("/staff-login");
-  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name").all();
+  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name").all();
   res.render("staff-login-choose-store", { shops, staffMember: req.session.staffMember });
 });
 
@@ -1564,7 +1565,7 @@ app.get("/order/grab-n-go/complete", requireAuth, requireRole("shop"), (req, res
 // Admin hub: pick a shop to drill into, or jump to today's combined prep list.
 app.get("/kitchen", requireAuth, requireRole("kitchen"), (req, res) => {
   const shops = db
-    .prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name")
+    .prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name")
     .all();
   const reportingShops = Object.entries(SHOP_INTEGRATIONS).map(([slug, config]) => ({
     slug,
@@ -1576,7 +1577,8 @@ app.get("/kitchen", requireAuth, requireRole("kitchen"), (req, res) => {
 app.get("/kitchen/shop/:slug", requireAuth, requireRole("kitchen"), (req, res) => {
   const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(req.params.slug);
   if (!shop) return res.status(404).send("Shop not found");
-  res.render("kitchen-shop-hub", { shop, hasReports: Boolean(SHOP_INTEGRATIONS[shop.slug]) });
+  const reportingSlug = shop.slug === "mooneeponds" ? "quartertwo" : shop.slug;
+  res.render("kitchen-shop-hub", { shop, hasReports: Boolean(SHOP_INTEGRATIONS[reportingSlug]) });
 });
 
 // Food and Paper Goods orders share the same orders/order_items tables
@@ -1847,23 +1849,82 @@ app.get("/kitchen/shop/:slug/cogs", requireAuth, requireRole("kitchen"), (req, r
 // orders don't flow through Square. Only counts from the day the
 // integration was actually turned on (UBER_EATS_TRACKING_START_DATE in
 // shop-reports.js), even though Square itself tags some earlier orders too.
+// Best/worst sellers come from square_uber_item_sales (same nightly job) —
+// both this page and the general /kitchen/admin/uber page below share this.
+function getUberSalesViewData(reportingSlug, fromDate, toDate) {
+  const connected = Boolean(SHOP_INTEGRATIONS[reportingSlug]);
+  if (!connected) return { connected: false, rows: [], bestSellers: [], worstSellers: [], itemCount: 0 };
+
+  const rows = db
+    .prepare(
+      `SELECT date, net_sales_cents, uber_eats_net_sales_cents, uber_eats_order_count
+       FROM square_daily_totals WHERE shop_slug = ? AND date >= ?
+       ORDER BY date DESC LIMIT 60`
+    )
+    .all(reportingSlug, UBER_EATS_TRACKING_START_DATE);
+
+  const itemMap = {};
+  for (const r of readSquareUberItemSales(db, [reportingSlug], fromDate, toDate)) {
+    const key = r.variation_name ? `${r.item_name} (${r.variation_name})` : r.item_name;
+    if (!itemMap[key]) itemMap[key] = { name: key, qty: 0, revenueCents: 0 };
+    itemMap[key].qty += r.quantity;
+    itemMap[key].revenueCents += r.net_revenue_cents;
+  }
+  const items = Object.values(itemMap);
+  const bestSellers = [...items].sort((a, b) => b.qty - a.qty).slice(0, 10);
+  const worstSellers = [...items].sort((a, b) => a.qty - b.qty).slice(0, 10);
+
+  return { connected: true, rows, bestSellers, worstSellers, itemCount: items.length };
+}
+
+function resolveUberDateRange(req) {
+  const yesterday = addDays(melbourneDateString(), -1); // today isn't in the permanent store yet
+  const toDate =
+    /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || "") && req.query.to <= yesterday ? req.query.to : yesterday;
+  const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || "") ? req.query.from : addDays(toDate, -29);
+  return { fromDate, toDate, maxDate: yesterday };
+}
+
 app.get("/kitchen/shop/:slug/uber-sales", requireAuth, requireRole("kitchen"), (req, res) => {
   const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(req.params.slug);
   if (!shop) return res.status(404).send("Shop not found");
 
   const reportingSlug = shop.slug === "mooneeponds" ? "quartertwo" : shop.slug;
-  const connected = Boolean(SHOP_INTEGRATIONS[reportingSlug]);
-  const rows = connected
-    ? db
-        .prepare(
-          `SELECT date, net_sales_cents, uber_eats_net_sales_cents, uber_eats_order_count
-           FROM square_daily_totals WHERE shop_slug = ? AND date >= ?
-           ORDER BY date DESC LIMIT 60`
-        )
-        .all(reportingSlug, UBER_EATS_TRACKING_START_DATE)
-    : [];
+  const { fromDate, toDate, maxDate } = resolveUberDateRange(req);
+  const data = getUberSalesViewData(reportingSlug, fromDate, toDate);
 
-  res.render("kitchen-shop-uber-sales", { shop, rows, connected, trackingStartDate: UBER_EATS_TRACKING_START_DATE });
+  res.render("kitchen-shop-uber-sales", {
+    shop,
+    trackingStartDate: UBER_EATS_TRACKING_START_DATE,
+    fromDate,
+    toDate,
+    maxDate,
+    showSwitcher: false,
+    shops: [],
+    pageAction: `/kitchen/shop/${shop.slug}/uber-sales`,
+    ...data,
+  });
+});
+
+// General "Uber Sales" admin page — same data/view as above, but with a
+// shop switcher, for when there's no shop hub page already in context.
+app.get("/kitchen/admin/uber", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shops = Object.entries(SHOP_INTEGRATIONS).map(([slug, config]) => ({ slug, name: config.displayName }));
+  const reportingSlug = SHOP_INTEGRATIONS[req.query.shop] ? req.query.shop : shops[0].slug;
+  const { fromDate, toDate, maxDate } = resolveUberDateRange(req);
+  const data = getUberSalesViewData(reportingSlug, fromDate, toDate);
+
+  res.render("kitchen-shop-uber-sales", {
+    shop: { name: SHOP_INTEGRATIONS[reportingSlug].displayName, slug: reportingSlug },
+    trackingStartDate: UBER_EATS_TRACKING_START_DATE,
+    fromDate,
+    toDate,
+    maxDate,
+    showSwitcher: true,
+    shops,
+    pageAction: "/kitchen/admin/uber",
+    ...data,
+  });
 });
 
 // Staff PINs — the real front door for shop-side login (see /staff-login).
@@ -1984,7 +2045,7 @@ app.get("/kitchen/today", requireAuth, requireRole("kitchen"), (req, res) => {
   const deliveryDate = req.query.date || tomorrow();
 
   const shops = db
-    .prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name")
+    .prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name")
     .all();
 
   const orders = db
@@ -2101,7 +2162,7 @@ app.get("/kitchen/items", requireAuth, requireRole("kitchen"), (req, res) => {
   categories.forEach((cat) => {
     cat.items = items.filter((i) => i.category_id === cat.id);
   });
-  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name").all();
+  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name").all();
   const kitchenSections = KITCHEN_SECTION_ORDER.map((key) => ({ key, label: KITCHEN_SECTION_LABELS[key] }));
   res.render("admin-items", { categories, shops, kitchenSections, saved: req.query.saved === "1" });
 });
@@ -2856,7 +2917,7 @@ app.post("/kitchen/reports/cookie-bake/send-test", requireAuth, requireRole("kit
 app.get("/kitchen/eod-cash", requireAuth, requireRole("kitchen"), (req, res) => {
   const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || "") ? req.query.date : melbourneDateString();
 
-  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name").all();
+  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name").all();
   const sheetsByShop = {};
   for (const shop of shops) {
     sheetsByShop[shop.slug] = db
@@ -2975,7 +3036,7 @@ app.post("/kitchen/admin/backfill-snapshots", requireAuth, requireRole("kitchen"
 
 app.get("/kitchen/pars", requireAuth, requireRole("kitchen"), (req, res) => {
   const shops = db
-    .prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name")
+    .prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name")
     .all();
 
   if (!req.query.shop) {

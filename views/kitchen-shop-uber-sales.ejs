@@ -2,12 +2,25 @@
 <%- include('partials/topbar') %>
 
 <div class="container">
-  <p class="muted"><a href="/kitchen/shop/<%= shop.slug %>">&larr; <%= shop.name %></a></p>
-  <h1>Uber Sales</h1>
+  <p class="muted"><a href="<%= showSwitcher ? '/kitchen' : '/kitchen/shop/' + shop.slug %>">&larr; <%= showSwitcher ? 'Admin' : shop.name %></a></p>
+  <h1>Uber Sales<%= showSwitcher ? '' : ' — ' + shop.name %></h1>
   <p class="subtitle">
     Uber Eats orders placed through Square, separated out from total sales — saved every night.
     Only counts from <%= trackingStartDate %> onward (when the integration was turned on at this shop).
   </p>
+
+  <% if (showSwitcher) { %>
+    <form method="GET" action="<%= pageAction %>" class="card" style="display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 20px;">
+      <div>
+        <label for="shop">Shop</label>
+        <select id="shop" name="shop" onchange="this.form.submit()">
+          <% shops.forEach(function(s) { %>
+            <option value="<%= s.slug %>" <%= s.slug === shop.slug ? 'selected' : '' %>><%= s.name %></option>
+          <% }) %>
+        </select>
+      </div>
+    </form>
+  <% } %>
 
   <% if (!connected) { %>
     <div class="card"><p class="muted" style="margin: 0;">This shop isn't connected to Square, so there's nothing to show here.</p></div>
@@ -32,6 +45,56 @@
         </tbody>
       </table>
     </div>
+  <% } %>
+
+  <% if (connected) { %>
+    <h2 style="margin-top: 40px;">Best &amp; Worst Sellers via Uber Eats</h2>
+    <form method="GET" action="<%= pageAction %>" class="card" style="display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 8px;">
+      <% if (showSwitcher) { %><input type="hidden" name="shop" value="<%= shop.slug %>" /><% } %>
+      <div>
+        <label for="from">From</label>
+        <input type="date" id="from" name="from" value="<%= fromDate %>" max="<%= maxDate %>" />
+      </div>
+      <div>
+        <label for="to">To</label>
+        <input type="date" id="to" name="to" value="<%= toDate %>" max="<%= maxDate %>" />
+      </div>
+      <div>
+        <button class="btn btn-small" type="submit">Update</button>
+      </div>
+    </form>
+    <p class="muted" style="margin-top: 0; margin-bottom: 20px;">
+      <%= formatDate(fromDate) %> to <%= formatDate(toDate) %> — today isn't saved here yet (see the Live Dashboard for today's figures).
+    </p>
+
+    <% if (itemCount === 0) { %>
+      <div class="card"><p class="muted" style="margin: 0;">No Uber Eats item sales saved for this shop in that range.</p></div>
+    <% } else { %>
+      <div style="display: flex; gap: 20px; flex-wrap: wrap;">
+        <div class="card" style="flex: 1; min-width: 280px;">
+          <p class="item-name" style="margin-bottom: 8px;">Best sellers (by quantity)</p>
+          <table>
+            <thead><tr><th>Item</th><th>Qty</th><th>Revenue</th></tr></thead>
+            <tbody>
+              <% bestSellers.forEach(function(it) { %>
+                <tr><td><%= it.name %></td><td><%= it.qty %></td><td>$<%= (it.revenueCents / 100).toFixed(2) %></td></tr>
+              <% }) %>
+            </tbody>
+          </table>
+        </div>
+        <div class="card" style="flex: 1; min-width: 280px;">
+          <p class="item-name" style="margin-bottom: 8px;">Worst sellers (by quantity)</p>
+          <table>
+            <thead><tr><th>Item</th><th>Qty</th><th>Revenue</th></tr></thead>
+            <tbody>
+              <% worstSellers.forEach(function(it) { %>
+                <tr><td><%= it.name %></td><td><%= it.qty %></td><td>$<%= (it.revenueCents / 100).toFixed(2) %></td></tr>
+              <% }) %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% } %>
   <% } %>
 </div>
 

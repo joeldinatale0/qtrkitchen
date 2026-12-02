@@ -376,6 +376,42 @@ db.exec(`
     PRIMARY KEY (shop_slug, date, hour, item_name, variation_name)
   );
 
+  -- Which of a day's items sold via Uber Eats specifically (as opposed to
+  -- square_item_sales, which is every sale regardless of channel) — lets
+  -- "what's selling best/worst on Uber" be answered straight from the
+  -- permanent store. Only accumulates from UBER_EATS_TRACKING_START_DATE
+  -- (shop-reports.js) onward, same as square_daily_totals.uber_eats_*.
+  CREATE TABLE IF NOT EXISTS square_uber_item_sales (
+    shop_slug TEXT NOT NULL,
+    date TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    variation_name TEXT NOT NULL DEFAULT '',
+    quantity REAL NOT NULL,
+    net_revenue_cents INTEGER NOT NULL,
+    PRIMARY KEY (shop_slug, date, item_name, variation_name)
+  );
+
+  -- One row per real Square order, saved permanently so a past day's
+  -- itemised transaction detail (exact time, items, discount, payment type —
+  -- see search_square_transactions in mcp-server.js) is instant instead of a
+  -- live Square call every time. items_json is a small pre-formatted array,
+  -- not normalized into a child table — square_item_sales/
+  -- square_item_hourly_sales already cover querying by item name; this table
+  -- is for looking at individual transactions.
+  CREATE TABLE IF NOT EXISTS square_transactions (
+    shop_slug TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    total_cents INTEGER NOT NULL,
+    discount_cents INTEGER NOT NULL DEFAULT 0,
+    payment_type TEXT NOT NULL,
+    is_uber_eats INTEGER NOT NULL DEFAULT 0,
+    items_json TEXT NOT NULL,
+    PRIMARY KEY (shop_slug, order_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_square_transactions_shop_date ON square_transactions(shop_slug, date);
+
   CREATE TABLE IF NOT EXISTS square_discounts (
     shop_slug TEXT NOT NULL,
     date TEXT NOT NULL,

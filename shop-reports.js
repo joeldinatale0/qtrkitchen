@@ -242,6 +242,27 @@ function summarizeUberEatsOrders(orders, dateStr) {
   };
 }
 
+// Square's tender types (CARD/CASH/WALLET/etc) describe HOW an order was
+// paid, but an Uber Eats order (source.name === "Uber Eats") is paid
+// through Uber, not through a Square tender the shop actually took — so
+// that's checked first and labelled distinctly, matching how Joel actually
+// thinks about it ("Uber Eats payment" vs "card" vs "cash").
+function classifyPaymentType(order) {
+  if (isUberEatsOrder(order)) return "Uber Eats payment";
+  const tenderTypes = (order.tenders || []).map((t) => t.type).filter(Boolean);
+  if (tenderTypes.length === 0) return "(no payment recorded)";
+  const labels = tenderTypes.map((t) => {
+    if (t === "CARD") return "card";
+    if (t === "CASH") return "cash";
+    if (t === "WALLET") return "wallet";
+    if (t === "BANK_ACCOUNT") return "bank account";
+    if (t === "BUY_NOW_PAY_LATER") return "buy now pay later";
+    if (t === "OTHER") return "other";
+    return t.toLowerCase();
+  });
+  return [...new Set(labels)].join(" + ");
+}
+
 async function fetchTandaDepartmentIds(tandaLocationId) {
   const res = await fetch(`${TANDA_API_BASE}/departments`, { headers: tandaHeaders() });
   if (!res.ok) throw new Error(`Tanda departments failed: ${res.status} ${await res.text()}`);
@@ -1923,6 +1944,7 @@ module.exports = {
   summarizeSquareOrders,
   isUberEatsOrder,
   summarizeUberEatsOrders,
+  classifyPaymentType,
   UBER_EATS_TRACKING_START_DATE,
   topProductEntries,
   cogsDisplayName,
