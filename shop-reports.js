@@ -200,8 +200,10 @@ async function fetchLoyaltyEvents(squareTokenEnvVar, startIso, endIso) {
       method: "POST",
       headers: squareHeaders(squareTokenEnvVar),
       body: JSON.stringify({
+        // Square caps this endpoint's limit at 30 (confirmed live — 200,
+        // the cap for every other search endpoint in this file, 400s here).
         query: { filter: { date_time_filter: { created_at: { start_at: startIso, end_at: endIso } } } },
-        limit: 200,
+        limit: 30,
         cursor,
       }),
     });
