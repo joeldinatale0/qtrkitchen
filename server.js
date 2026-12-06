@@ -2706,6 +2706,15 @@ app.get("/kitchen/admin/debug-square-loyalty", requireAuth, requireRole("kitchen
       });
       return res.status(r.status).type("application/json").send(await r.text());
     }
+    if (mode === "customers") {
+      const ids = (req.query.ids || "").split(",").filter(Boolean);
+      const r = await fetch("https://connect.squareup.com/v2/customers/batch-retrieve", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ customer_ids: ids }),
+      });
+      return res.status(r.status).type("application/json").send(await r.text());
+    }
     res.status(400).json({ error: "unknown mode" });
   } catch (err) {
     res.status(500).json({ error: err.message });
