@@ -1,0 +1,72 @@
+<%- include('partials/head', { title: "Pay Rates — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <p class="muted"><a href="/kitchen/admin/data-health">&larr; Data Health</a></p>
+  <h1>Pay Rates</h1>
+  <p class="subtitle">
+    Each staff member's base hourly rate, pulled from Tanda and refreshed automatically about once a week.
+    Admin-only — never shown anywhere a staff member can see it.
+    Tanda doesn't give a flat weekend/public-holiday rate per person — penalty loading is applied by Tanda's own
+    award system per shift, already reflected in that shift's actual recorded cost (see Search / Labour).
+  </p>
+
+  <% if (refreshed) { %>
+    <div class="success-banner">Pay rates refreshed from Tanda.</div>
+  <% } %>
+  <% if (error) { %>
+    <p class="error"><%= error %></p>
+  <% } %>
+
+  <form method="GET" action="/kitchen/admin/pay-rates" class="card" style="display: flex; gap: 12px; align-items: flex-end; margin-bottom: 20px;">
+    <div style="flex: 1;">
+      <label for="q">Find a staff member</label>
+      <input type="text" id="q" name="q" value="<%= q %>" placeholder="e.g. Dariia" />
+    </div>
+    <button class="btn btn-small" type="submit">Search</button>
+  </form>
+
+  <% if (results) { %>
+    <div class="card" style="margin-bottom: 20px;">
+      <p class="item-name" style="margin-bottom: 8px;">Results for &ldquo;<%= q %>&rdquo;</p>
+      <% if (results.length === 0) { %>
+        <p class="muted" style="margin: 0;">No match.</p>
+      <% } else { %>
+        <% results.forEach(function(r) { %>
+          <p style="margin: 4px 0;">
+            <strong><%= r.user_name %></strong> —
+            <%= r.hourly_rate_cents !== null ? '$' + (r.hourly_rate_cents / 100).toFixed(2) + '/hr' : 'no rate on file' %>
+            <% if (!r.active) { %><span class="muted">(inactive)</span><% } %>
+          </p>
+        <% }) %>
+      <% } %>
+    </div>
+  <% } %>
+
+  <div class="card">
+    <% if (rates.length === 0) { %>
+      <p class="muted">No pay rates saved yet — they're pulled from Tanda automatically about once a week.</p>
+    <% } else { %>
+      <table>
+        <thead><tr><th>Name</th><th>Tanda User ID</th><th>Hourly Rate</th><th>Status</th></tr></thead>
+        <tbody>
+          <% rates.forEach(function(r) { %>
+            <tr>
+              <td><%= r.user_name %></td>
+              <td class="muted"><%= r.tanda_user_id %></td>
+              <td><%= r.hourly_rate_cents !== null ? '$' + (r.hourly_rate_cents / 100).toFixed(2) : 'n/a' %></td>
+              <td class="muted"><%= r.active ? 'Active' : 'Inactive' %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    <% } %>
+  </div>
+
+  <form method="POST" action="/kitchen/admin/pay-rates/refresh" style="margin-top: 20px;">
+    <button class="btn btn-small" type="submit">Refresh now from Tanda</button>
+  </form>
+</div>
+
+</body>
+</html>

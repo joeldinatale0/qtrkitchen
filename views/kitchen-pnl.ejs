@@ -44,6 +44,10 @@
             <span>&nbsp;&nbsp;of which Uber Eats (<%= pnl.uberEatsOrderCount %> order<%= pnl.uberEatsOrderCount === 1 ? '' : 's' %>, <%= pnl.uberEatsPct.toFixed(1) %>%)</span>
             <span>$<%= pnl.uberEatsNetSales.toFixed(2) %></span>
           </div>
+          <div style="display: flex; justify-content: space-between; color: var(--muted, #666); font-size: 0.8em; margin-top: -4px;">
+            <span>&nbsp;&nbsp;est. payout (placeholder, not a real Uber statement)</span>
+            <span>$<%= pnl.uberEstimatedPayout.toFixed(2) %></span>
+          </div>
         <% } %>
 
         <div style="display: flex; justify-content: space-between; color: var(--muted, #666);">

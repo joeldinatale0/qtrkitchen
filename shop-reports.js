@@ -228,6 +228,14 @@ function isUberEatsOrder(order) {
 // date and historical figures matter there too.
 const UBER_EATS_TRACKING_START_DATE = "2026-12-02";
 
+// Rough placeholder for Uber's commission/fees until real weekly payout
+// statements are uploaded and matched per order (Joel's own ballpark
+// figure, not from any real statement) — estimated payout = sale amount x
+// (1 - this rate). Replace with actual uploaded-statement figures once
+// that's built; this is deliberately a single flat estimate, not a
+// per-order breakdown of commission/promotions/adjustments.
+const UBER_ESTIMATED_TAKE_RATE = 0.45;
+
 // dateStr is the day these orders belong to — pass it whenever known (every
 // real caller summarizes one specific day) so the cutoff above applies
 // everywhere consistently; omitting it skips the cutoff entirely.
@@ -1120,6 +1128,19 @@ async function fetchTandaUsers() {
   return res.json();
 }
 
+// show_wages=true is undocumented (found the same way as show_costs on
+// /shifts: reading TandaHQ's own tanda.js client library source) — adds
+// hourly_rate and award_template_id to each user. Tanda has no separate
+// endpoint for weekend/public-holiday RATES: award_tags only gives rate
+// CATEGORY labels (e.g. "Kitchen Weekend Award Rate"), the actual penalty
+// dollar amount is computed by Tanda's own award-interpretation engine per
+// shift, already reflected in a worked shift's tanda_shifts.cost_cents.
+async function fetchTandaUsersWithWages() {
+  const res = await fetch(`${TANDA_API_BASE}/users?show_wages=true`, { headers: tandaHeaders() });
+  if (!res.ok) throw new Error(`Tanda users (wages) failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
 async function fetchTandaShiftsRange(startDateStr, endDateStr) {
   const res = await fetch(`${TANDA_API_BASE}/shifts?from=${startDateStr}&to=${endDateStr}`, {
     headers: tandaHeaders(),
@@ -1931,6 +1952,7 @@ module.exports = {
   formatNaturalSearchEmail,
   buildCateringOrders,
   fetchTandaUsers,
+  fetchTandaUsersWithWages,
   // Exported in addition to the above for the read-only MCP connector
   // (mcp-server.js) — none of these change behavior for any existing
   // caller, they're just made visible outside this file too.
@@ -1945,6 +1967,7 @@ module.exports = {
   isUberEatsOrder,
   summarizeUberEatsOrders,
   classifyPaymentType,
+  UBER_ESTIMATED_TAKE_RATE,
   UBER_EATS_TRACKING_START_DATE,
   topProductEntries,
   cogsDisplayName,

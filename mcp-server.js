@@ -63,6 +63,7 @@ const {
   readTandaHourlyLabour,
   SUPER_GUARANTEE_RATE,
   getStaffReassignments,
+  findPayRateByName,
 } = require("./snapshot-jobs");
 
 // ---------- Auth ----------
@@ -1523,6 +1524,7 @@ function getServer() {
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
             "- get_todays_labour_progress: today only — hours/cost worked so far vs full-day rostered hours (Tanda's schedule has no $ cost, so rostered is hours-only), labour % vs sales so far.",
             "- get_roster: who's rostered/scheduled on any date — past, today, or future (as far as it's been published).",
+            "- get_staff_pay_rate: a staff member's base hourly rate from Tanda (refreshed weekly), loose name match. No standalone weekend/public-holiday rate exists in Tanda — a specific worked shift's actual penalty-adjusted cost is in search_labour instead.",
             "- search_no_shows: flags anyone rostered who hasn't clocked in — today (once their start time's passed) or a past range.",
             "- search_invoices: what a shop was charged by the central kitchen (food/paper goods/grab n go), by week.",
             "- search_kitchen_orders: raw quantities a shop ordered from the central kitchen (not the $ invoice view).",
@@ -1656,6 +1658,24 @@ function getServer() {
       },
     },
     async (args) => ({ content: [{ type: "text", text: await searchNoShows(args) }] })
+  );
+
+  server.registerTool(
+    "get_staff_pay_rate",
+    {
+      description:
+        "A staff member's base hourly pay rate, from Tanda (refreshed about weekly) — matches loosely on name (e.g. \"Dariia\" finds \"Dariia Rubaniak\"). Tanda doesn't expose a flat weekend/public-holiday rate per person; a worked shift's actual penalty-adjusted cost is in search_labour instead. This connector is admin-only, but never surface pay rates anywhere a staff member might see the answer. Read-only.",
+      inputSchema: { name: z.string().describe("Staff member's name or part of it") },
+    },
+    async ({ name }) => {
+      const rows = findPayRateByName(db, name);
+      if (rows.length === 0) return { content: [{ type: "text", text: `No staff member matching "${name}" found in the saved pay rates.` }] };
+      const lines = rows.map(
+        (r) =>
+          `${r.user_name}: ${r.hourly_rate_cents !== null ? formatMoney(r.hourly_rate_cents / 100) + "/hr" : "no rate on file"}${r.active ? "" : " (inactive)"}`
+      );
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    }
   );
 
   server.registerTool(

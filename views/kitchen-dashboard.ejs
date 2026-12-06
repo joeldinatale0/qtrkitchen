@@ -151,7 +151,8 @@
         uberNote.className = "dash-note";
         uberNote.textContent =
           "Uber Eats (via Square): " + money(shop.uberEatsNetSales) + " across " + shop.uberEatsOrderCount +
-          " order" + (shop.uberEatsOrderCount === 1 ? "" : "s") + " (" + shop.uberEatsPct.toFixed(1) + "% of net sales)";
+          " order" + (shop.uberEatsOrderCount === 1 ? "" : "s") + " (" + shop.uberEatsPct.toFixed(1) + "% of net sales)" +
+          " — est. payout " + money(shop.uberEstimatedPayout) + " (placeholder)";
         card.appendChild(uberNote);
       }
 

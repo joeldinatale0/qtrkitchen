@@ -22,6 +22,7 @@ const {
   buildCateringOrders,
   fetchTandaUsers,
   UBER_EATS_TRACKING_START_DATE,
+  UBER_ESTIMATED_TAKE_RATE,
 } = require("./shop-reports");
 const { createMcpRouter } = require("./mcp-server");
 const {
@@ -38,6 +39,10 @@ const {
   readSquareUberItemSales,
   rebuildReportSnapshots,
   findReportDiscrepancies,
+  refreshPayRates,
+  runPayRateRefreshIfDue,
+  listPayRates,
+  findPayRateByName,
 } = require("./snapshot-jobs");
 const { runLabourAudit, getLabourAuditStatus } = require("./labour-audit");
 
@@ -499,6 +504,7 @@ setInterval(sendCookieBakeListIfDue, 1000 * 60 * 60);
 // just one shot per night — see runNightlySnapshotIfDue's own internal
 // retry-count/alert logic for when it gives up and emails instead.
 setInterval(() => runNightlySnapshotIfDue(db, sendEmail, DAILY_REPORT_EMAIL_TO), 1000 * 60 * 10);
+setInterval(() => runPayRateRefreshIfDue(db), 1000 * 60 * 10);
 sendDailyBackupIfDue();
 sendWeeklySummaryIfDue();
 sendDailyShopReportsIfDue();
@@ -1816,6 +1822,7 @@ app.get("/kitchen/shop/:slug/uber-sales", requireAuth, requireRole("kitchen"), (
   res.render("kitchen-shop-uber-sales", {
     shop,
     trackingStartDate: UBER_EATS_TRACKING_START_DATE,
+    uberTakeRate: UBER_ESTIMATED_TAKE_RATE,
     fromDate,
     toDate,
     maxDate,
@@ -1837,6 +1844,7 @@ app.get("/kitchen/admin/uber", requireAuth, requireRole("kitchen"), (req, res) =
   res.render("kitchen-shop-uber-sales", {
     shop: { name: SHOP_INTEGRATIONS[reportingSlug].displayName, slug: reportingSlug },
     trackingStartDate: UBER_EATS_TRACKING_START_DATE,
+    uberTakeRate: UBER_ESTIMATED_TAKE_RATE,
     fromDate,
     toDate,
     maxDate,
@@ -2203,6 +2211,28 @@ app.post("/kitchen/admin/salaried-staff/:tandaUserId/delete", requireAuth, requi
   res.redirect("/kitchen/admin/salaried-staff?saved=1");
 });
 
+// Base hourly pay rate per staff member, pulled from Tanda and refreshed
+// weekly (see refreshPayRates/runPayRateRefreshIfDue in snapshot-jobs.js).
+// Admin-only — never linked from or rendered on any shop/staff-facing page.
+app.get("/kitchen/admin/pay-rates", requireAuth, requireRole("kitchen"), (req, res) => {
+  res.render("kitchen-pay-rates", {
+    rates: listPayRates(db),
+    q: req.query.q || "",
+    results: req.query.q ? findPayRateByName(db, req.query.q) : null,
+    refreshed: req.query.refreshed === "1",
+    error: req.query.error || null,
+  });
+});
+
+app.post("/kitchen/admin/pay-rates/refresh", requireAuth, requireRole("kitchen"), async (req, res) => {
+  try {
+    await refreshPayRates(db);
+    res.redirect("/kitchen/admin/pay-rates?refreshed=1");
+  } catch (err) {
+    res.redirect(`/kitchen/admin/pay-rates?error=${encodeURIComponent(err.message)}`);
+  }
+});
+
 // Someone whose Tanda shifts are filed under the wrong shop (their Tanda
 // department doesn't match where they actually work) — see
 // staff_shop_reassignments in db.js and shiftBelongsToShop in shop-reports.js,
@@ -2358,6 +2388,7 @@ app.get("/kitchen/pnl", requireAuth, requireRole("kitchen"), async (req, res) =>
       uberEatsNetSales: report.uberEatsNetSales,
       uberEatsOrderCount: report.uberEatsOrderCount,
       uberEatsPct: report.uberEatsPct,
+      uberEstimatedPayout: report.uberEatsNetSales * (1 - UBER_ESTIMATED_TAKE_RATE),
     };
   }
 
@@ -2409,6 +2440,7 @@ async function buildDashboardData() {
           uberEatsNetSales: report.uberEatsNetSales,
           uberEatsOrderCount: report.uberEatsOrderCount,
           uberEatsPct: report.uberEatsPct,
+          uberEstimatedPayout: report.uberEatsNetSales * (1 - UBER_ESTIMATED_TAKE_RATE),
           error: null,
         };
       } catch (err) {
@@ -2640,23 +2672,6 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
-
-// TEMP: probe arbitrary Tanda v2 GET endpoints/params, to see real response
-// shapes before building the pay-rates feature on top of them.
-app.get("/kitchen/admin/debug-tanda-wages", requireAuth, requireRole("kitchen"), async (req, res) => {
-  if (!process.env.TANDA_ACCESS_TOKEN) return res.status(500).json({ error: "TANDA_ACCESS_TOKEN missing" });
-  const path = req.query.path || "users";
-  const qs = req.query.qs || "show_wages=true";
-  try {
-    const r = await fetch(`https://my.tanda.co/api/v2/${path}?${qs}`, {
-      headers: { Authorization: `Bearer ${process.env.TANDA_ACCESS_TOKEN}` },
-    });
-    const text = await r.text();
-    res.status(r.status).type("application/json").send(text);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db

@@ -451,6 +451,23 @@ db.exec(`
     PRIMARY KEY (shop_slug, date, tanda_user_id, start_ts)
   );
 
+  -- Each staff member's base hourly pay rate, pulled from Tanda (the
+  -- undocumented show_wages=true param on /users, same discovery pattern as
+  -- show_costs on /shifts) and refreshed weekly. Tanda doesn't expose a flat
+  -- weekend/public-holiday RATE per user anywhere in its API — penalty
+  -- loading is applied by its own award-interpretation engine per shift,
+  -- already reflected in tanda_shifts.cost_cents for any actually-worked
+  -- shift, not as a standalone number here. Admin-only — never shown
+  -- anywhere a staff member can see it.
+  CREATE TABLE IF NOT EXISTS tanda_pay_rates (
+    tanda_user_id INTEGER PRIMARY KEY,
+    user_name TEXT NOT NULL,
+    hourly_rate_cents INTEGER,
+    award_template_id INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
   -- Staff paid a flat daily rate rather than Tanda's hourly award costing —
   -- empty until Joel adds real figures (see /kitchen/admin/salaried-staff).
   -- When a tanda_user_id here has a shift on a given day, that day's cost

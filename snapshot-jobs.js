@@ -22,6 +22,7 @@ const {
   fetchTandaDepartmentIds,
   fetchTandaShifts,
   fetchTandaUsers,
+  fetchTandaUsersWithWages,
   todayMelbourneStr,
   shiftBelongsToShop,
   getStaffReassignmentMap,
@@ -868,6 +869,68 @@ function removeStaffReassignment(db, tandaUserId) {
   db.prepare("DELETE FROM staff_shop_reassignments WHERE tanda_user_id = ?").run(tandaUserId);
 }
 
+// ---------- Staff pay rates (admin-only) ----------
+
+async function refreshPayRates(db) {
+  const users = await fetchTandaUsersWithWages();
+  const upsert = db.prepare(
+    `INSERT INTO tanda_pay_rates (tanda_user_id, user_name, hourly_rate_cents, award_template_id, active, saved_at)
+     VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(tanda_user_id) DO UPDATE SET
+       user_name = excluded.user_name, hourly_rate_cents = excluded.hourly_rate_cents,
+       award_template_id = excluded.award_template_id, active = excluded.active, saved_at = CURRENT_TIMESTAMP`
+  );
+  const tx = db.transaction(() => {
+    for (const u of users) {
+      const name = (u.name || "").trim() || `Employee #${u.id}`;
+      const rateCents = typeof u.hourly_rate === "number" ? Math.round(u.hourly_rate * 100) : null;
+      upsert.run(u.id, name, rateCents, u.award_template_id ?? null, u.active ? 1 : 0);
+    }
+  });
+  tx();
+  return { count: users.length };
+}
+
+let payRateRefreshInProgress = false;
+const PAY_RATE_REFRESH_HOUR = 4; // 4am Melbourne — after the 3am snapshot job's window
+
+// Called from the same kind of setInterval poll as the nightly snapshot
+// job — only actually refreshes once a week (or if never run yet), so
+// polling it often is safe.
+async function runPayRateRefreshIfDue(db) {
+  const melbourneHour = Number(
+    new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", hourCycle: "h23", hour: "2-digit" }).format(new Date())
+  );
+  if (melbourneHour !== PAY_RATE_REFRESH_HOUR) return;
+  if (payRateRefreshInProgress) return;
+
+  const row = db.prepare("SELECT MIN(saved_at) AS d FROM tanda_pay_rates").get();
+  const staleOrEmpty = !row.d || Date.now() - new Date(row.d.replace(" ", "T") + "Z").getTime() > 7 * 24 * 60 * 60 * 1000;
+  if (!staleOrEmpty) return;
+
+  payRateRefreshInProgress = true;
+  try {
+    const result = await refreshPayRates(db);
+    console.log(`Pay rates refreshed: ${result.count} staff`);
+  } catch (err) {
+    console.error("Pay rate refresh failed:", err.message);
+  } finally {
+    payRateRefreshInProgress = false;
+  }
+}
+
+function listPayRates(db) {
+  return db.prepare("SELECT * FROM tanda_pay_rates ORDER BY active DESC, user_name").all();
+}
+
+// Loose, case-insensitive substring match on first name (e.g. "Dariia"
+// matches "Dariia Rubaniak") — same matching style as the rest of this
+// app's name lookups (staff reassignments, salaried rates).
+function findPayRateByName(db, nameQuery) {
+  const needle = `%${(nameQuery || "").trim()}%`;
+  return db.prepare("SELECT * FROM tanda_pay_rates WHERE user_name LIKE ? COLLATE NOCASE ORDER BY active DESC").all(needle);
+}
+
 module.exports = {
   SUPER_GUARANTEE_RATE,
   REPORTING_SHOP_SLUGS,
@@ -897,4 +960,8 @@ module.exports = {
   getStaffReassignments,
   setStaffReassignment,
   removeStaffReassignment,
+  refreshPayRates,
+  runPayRateRefreshIfDue,
+  listPayRates,
+  findPayRateByName,
 };
