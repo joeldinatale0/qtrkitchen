@@ -1,6 +1,8 @@
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
+const zlib = require("zlib");
+const { pipeline } = require("stream/promises");
 const express = require("express");
 const session = require("express-session");
 const SqliteStore = require("better-sqlite3-session-store")(session);
@@ -100,11 +102,14 @@ async function sendEmail({ to, subject, text, attachments }) {
     to,
     subject,
     text,
-    attachments: (attachments || []).map((a) => ({
-      filename: a.filename,
-      content: a.content,
-      encoding: "base64",
-    })),
+    // `path` streams the attachment straight off disk (nodemailer reads it
+    // in chunks) instead of holding the whole file as a base64 string in
+    // memory — needed once attachments (the daily db backup) can be large.
+    attachments: (attachments || []).map((a) =>
+      a.path
+        ? { filename: a.filename, path: a.path }
+        : { filename: a.filename, content: a.content, encoding: "base64" }
+    ),
   });
 }
 
@@ -195,10 +200,21 @@ function melbourneHour() {
   return Number(parts.find((p) => p.type === "hour").value);
 }
 
-// Emails a full copy of the database (as an attachment) once a day, so order
-// history survives even if the Railway volume is ever lost or corrupted.
-// Uses better-sqlite3's safe .backup() rather than reading the live file
-// directly, to avoid grabbing an inconsistent snapshot mid-write.
+// Emails a compressed copy of the database (as an attachment) once a day, so
+// order history survives even if the Render volume is ever lost or
+// corrupted. Uses better-sqlite3's safe .backup() rather than reading the
+// live file directly, to avoid grabbing an inconsistent snapshot mid-write.
+//
+// The backup is gzipped and streamed (via nodemailer's `path` attachment,
+// not a base64 string in memory) — a year of transaction history made the
+// raw .sqlite file large enough that reading it fully into a Buffer and
+// base64-encoding it OOM'd this 512MB instance repeatedly. Gmail also caps
+// attachments at 25MB, so a backup that's still too big after gzipping is
+// skipped (with an alert email) rather than attempted — Render's own daily
+// disk snapshots (Dashboard → Disk → Snapshots, 7-day retention) remain the
+// backstop for a backup too large to email.
+const MAX_BACKUP_EMAIL_BYTES = 18 * 1024 * 1024; // leaves room for MIME base64 inflation under Gmail's 25MB cap
+
 async function sendDailyBackupIfDue() {
   if (!process.env.GMAIL_APP_PASSWORD) return;
   const today = melbourneDateString();
@@ -206,29 +222,43 @@ async function sendDailyBackupIfDue() {
   if (already) return;
   if (melbourneHour() < 3) return; // wait for a quiet early-morning window
 
-  const tempPath = path.join(os.tmpdir(), `qtr-backup-${Date.now()}.sqlite`);
+  const rawPath = path.join(os.tmpdir(), `qtr-backup-${Date.now()}.sqlite`);
+  const gzPath = `${rawPath}.gz`;
   try {
-    await db.backup(tempPath);
-    const fileBuffer = fs.readFileSync(tempPath);
+    await db.backup(rawPath);
+    await pipeline(fs.createReadStream(rawPath), zlib.createGzip(), fs.createWriteStream(gzPath));
+    const { size } = fs.statSync(gzPath);
+
+    if (size > MAX_BACKUP_EMAIL_BYTES) {
+      await sendEmail({
+        to: DAILY_REPORT_EMAIL_TO,
+        subject: `Daily backup skipped (too large to email) — ${today}`,
+        text: `The database backup for ${today} is ${(size / 1024 / 1024).toFixed(1)}MB compressed, too large to email reliably. It was not sent. Render's own automatic daily disk snapshots (Dashboard → qtrkitchenordering → Disk → Snapshots, 7-day retention) are the current recovery option.`,
+      });
+      db.prepare("INSERT INTO backup_log (backup_date) VALUES (?)").run(today);
+      console.log(`Daily backup skipped for ${today} — ${size} bytes compressed, over the email limit`);
+      return;
+    }
 
     await sendEmail({
       to: DAILY_REPORT_EMAIL_TO,
       subject: `Daily backup — ${today}`,
-      text: `Automatic daily backup of the QTR Kitchen Ordering database for ${today}. Keep this email in case data ever needs to be restored.`,
+      text: `Automatic daily backup of the QTR Kitchen Ordering database for ${today} (gzip-compressed). Keep this email in case data ever needs to be restored.`,
       attachments: [
         {
-          filename: `qtr-kitchen-backup-${today}.sqlite`,
-          content: fileBuffer.toString("base64"),
+          filename: `qtr-kitchen-backup-${today}.sqlite.gz`,
+          path: gzPath,
         },
       ],
     });
 
     db.prepare("INSERT INTO backup_log (backup_date) VALUES (?)").run(today);
-    console.log(`Daily backup emailed for ${today}`);
+    console.log(`Daily backup emailed for ${today} (${size} bytes compressed)`);
   } catch (err) {
     console.error("Daily backup failed:", err.message);
   } finally {
-    fs.rm(tempPath, { force: true }, () => {});
+    fs.rm(rawPath, { force: true }, () => {});
+    fs.rm(gzPath, { force: true }, () => {});
   }
 }
 
