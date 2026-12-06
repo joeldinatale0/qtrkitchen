@@ -2641,6 +2641,21 @@ function parseManualCateringItems(text) {
     });
 }
 
+// TEMP: verify the 5pm-cutoff fix — hourly breakdown for a shop/date, plus
+// the saved daily total and the saved report snapshot, side by side.
+app.get("/kitchen/admin/debug-hourly-vs-snapshot", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shopSlug = req.query.shop;
+  const date = req.query.date;
+  const hourly = db
+    .prepare("SELECT hour, net_sales_cents, transaction_count FROM square_hourly_sales WHERE shop_slug = ? AND date = ? ORDER BY hour")
+    .all(shopSlug, date);
+  const daily = db.prepare("SELECT * FROM square_daily_totals WHERE shop_slug = ? AND date = ?").get(shopSlug, date);
+  const snapshot = db.prepare("SELECT * FROM daily_shop_snapshots WHERE shop_slug = ? AND report_date = ?").get(shopSlug, date);
+  const before5pmCents = hourly.filter((h) => h.hour < 17).reduce((s, h) => s + h.net_sales_cents, 0);
+  const after5pmCents = hourly.filter((h) => h.hour >= 17).reduce((s, h) => s + h.net_sales_cents, 0);
+  res.json({ shopSlug, date, hourly, daily, snapshot, before5pmCents, after5pmCents });
+});
+
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(
