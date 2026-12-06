@@ -2708,7 +2708,7 @@ app.get("/kitchen/admin/debug-square-loyalty", requireAuth, requireRole("kitchen
     }
     if (mode === "customers") {
       const ids = (req.query.ids || "").split(",").filter(Boolean);
-      const r = await fetch("https://connect.squareup.com/v2/customers/batch-retrieve", {
+      const r = await fetch("https://connect.squareup.com/v2/customers/bulk-retrieve", {
         method: "POST",
         headers,
         body: JSON.stringify({ customer_ids: ids }),
