@@ -451,6 +451,39 @@ db.exec(`
     PRIMARY KEY (shop_slug, date, tanda_user_id, start_ts)
   );
 
+  -- Square Loyalty members (Essendon only for now — see LOYALTY_SHOPS in
+  -- shop-reports.js; add a shop there, no changes needed here, to switch
+  -- loyalty on somewhere else later). phone is stored (needed to identify
+  -- a member) but never surfaced anywhere a staff member can see it —
+  -- admin-only lookups/pages only.
+  CREATE TABLE IF NOT EXISTS loyalty_members (
+    shop_slug TEXT NOT NULL,
+    loyalty_account_id TEXT NOT NULL,
+    customer_id TEXT,
+    name TEXT,
+    phone TEXT,
+    points_balance INTEGER NOT NULL DEFAULT 0,
+    lifetime_points INTEGER NOT NULL DEFAULT 0,
+    enrolled_at TEXT,
+    last_visit_at TEXT,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (shop_slug, loyalty_account_id)
+  );
+
+  -- One row per shop per day: points earned/redeemed and rewards actually
+  -- used, from Square Loyalty events — saved nightly, same pattern as
+  -- square_daily_totals (never overwritten by date, only that date's row).
+  CREATE TABLE IF NOT EXISTS loyalty_daily_activity (
+    shop_slug TEXT NOT NULL,
+    date TEXT NOT NULL,
+    points_earned INTEGER NOT NULL DEFAULT 0,
+    points_redeemed INTEGER NOT NULL DEFAULT 0,
+    rewards_redeemed_count INTEGER NOT NULL DEFAULT 0,
+    new_members INTEGER NOT NULL DEFAULT 0,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (shop_slug, date)
+  );
+
   -- Each staff member's base hourly pay rate, pulled from Tanda (the
   -- undocumented show_wages=true param on /users, same discovery pattern as
   -- show_costs on /shifts) and refreshed weekly. Tanda doesn't expose a flat

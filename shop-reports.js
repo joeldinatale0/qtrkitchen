@@ -39,6 +39,17 @@ const SHOP_INTEGRATIONS = {
   },
 };
 
+// Square Loyalty is a per-shop program (its own Square account) — only
+// Essendon has one set up (confirmed live: program id 0e0bb135-...,
+// created 4 Dec 2026, single reward tier "100% off an item in COFFEE" at
+// 50 points, 1 point per $1 spent after tax). To switch loyalty on for
+// another shop later, add an entry here (same squareTokenEnvVar/
+// squareLocationId as its SHOP_INTEGRATIONS entry) — nothing else needs
+// to change, every loyalty function below is keyed off this map.
+const LOYALTY_SHOPS = {
+  essendon: { squareTokenEnvVar: "SQUARE_ACCESS_TOKEN", squareLocationId: "LJWTC3VTB52T3" },
+};
+
 // The 4 shops that order supplies from the central kitchen (food-ordering
 // `users` table, role='shop') — a strict superset of SHOP_INTEGRATIONS above.
 // Invoices and EOD cash apply to all 4; sales/labour/report only work for
@@ -152,6 +163,81 @@ async function fetchSquareRefunds(squareTokenEnvVar, squareLocationId, beginTime
     cursor = data.cursor;
   } while (cursor);
   return refunds;
+}
+
+// ---- Square Loyalty (Essendon only — see LOYALTY_SHOPS) ---------------
+
+async function fetchLoyaltyProgram(squareTokenEnvVar) {
+  const res = await fetch(`${SQUARE_API_BASE}/loyalty/programs/main`, { headers: squareHeaders(squareTokenEnvVar) });
+  if (!res.ok) throw new Error(`Square loyalty program failed: ${res.status} ${await res.text()}`);
+  const data = await res.json();
+  return data.program;
+}
+
+async function fetchLoyaltyAccounts(squareTokenEnvVar) {
+  const accounts = [];
+  let cursor;
+  do {
+    const res = await fetch(`${SQUARE_API_BASE}/loyalty/accounts/search`, {
+      method: "POST",
+      headers: squareHeaders(squareTokenEnvVar),
+      body: JSON.stringify({ limit: 200, cursor }),
+    });
+    if (!res.ok) throw new Error(`Square loyalty accounts/search failed: ${res.status} ${await res.text()}`);
+    const data = await res.json();
+    accounts.push(...(data.loyalty_accounts || []));
+    cursor = data.cursor;
+  } while (cursor);
+  return accounts;
+}
+
+// start/endIso: full ISO instants (not just a date), e.g. melbourneDayRangeUtc's startUtc/endUtc.toISOString().
+async function fetchLoyaltyEvents(squareTokenEnvVar, startIso, endIso) {
+  const events = [];
+  let cursor;
+  do {
+    const res = await fetch(`${SQUARE_API_BASE}/loyalty/events/search`, {
+      method: "POST",
+      headers: squareHeaders(squareTokenEnvVar),
+      body: JSON.stringify({
+        query: { filter: { date_time_filter: { created_at: { start_at: startIso, end_at: endIso } } } },
+        limit: 200,
+        cursor,
+      }),
+    });
+    if (!res.ok) throw new Error(`Square loyalty events/search failed: ${res.status} ${await res.text()}`);
+    const data = await res.json();
+    events.push(...(data.events || []));
+    cursor = data.cursor;
+  } while (cursor);
+  return events;
+}
+
+// The real endpoint is "bulk-retrieve", not "batch-retrieve" (confirmed
+// live — the latter 404s). Square caps it at 100 ids per call.
+async function fetchCustomersBulk(squareTokenEnvVar, customerIds) {
+  const result = {};
+  for (let i = 0; i < customerIds.length; i += 100) {
+    const chunk = customerIds.slice(i, i + 100);
+    if (chunk.length === 0) continue;
+    const res = await fetch(`${SQUARE_API_BASE}/customers/bulk-retrieve`, {
+      method: "POST",
+      headers: squareHeaders(squareTokenEnvVar),
+      body: JSON.stringify({ customer_ids: chunk }),
+    });
+    if (!res.ok) throw new Error(`Square customers/bulk-retrieve failed: ${res.status} ${await res.text()}`);
+    const data = await res.json();
+    for (const [id, r] of Object.entries(data.responses || {})) {
+      if (r.customer) result[id] = r.customer;
+    }
+  }
+  return result;
+}
+
+function customerDisplayName(customer) {
+  if (!customer) return null;
+  const name = [customer.given_name, customer.family_name].filter(Boolean).join(" ").trim();
+  return name || customer.nickname || null;
 }
 
 // The same "Name (Variation)" convention used when the COGS worksheet was
@@ -1960,6 +2046,12 @@ module.exports = {
   squareHeaders,
   fetchSquareOrders,
   fetchSquareRefunds,
+  LOYALTY_SHOPS,
+  fetchLoyaltyProgram,
+  fetchLoyaltyAccounts,
+  fetchLoyaltyEvents,
+  fetchCustomersBulk,
+  customerDisplayName,
   melbourneDayRangeUtc,
   melbourneHourOf,
   hourBucketsUtc,

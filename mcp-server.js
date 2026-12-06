@@ -29,6 +29,7 @@ const {
   summarizeUberEatsOrders,
   isUberEatsOrder,
   classifyPaymentType,
+  LOYALTY_SHOPS,
   fetchLabourDataForShops,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
@@ -64,6 +65,9 @@ const {
   SUPER_GUARANTEE_RATE,
   getStaffReassignments,
   findPayRateByName,
+  getLoyaltyMemberCount,
+  getTopLoyaltyRegulars,
+  getLoyaltyActivity,
 } = require("./snapshot-jobs");
 
 // ---------- Auth ----------
@@ -1039,6 +1043,59 @@ async function getRoster({ date, shops }) {
   return lines.join("\n");
 }
 
+// Square Loyalty — only Essendon has a program (see LOYALTY_SHOPS in
+// shop-reports.js); a shop without one is reported explicitly ("no
+// program yet"), never as zero, per Joel's instruction. Never includes
+// phone numbers — getTopLoyaltyRegulars's own SELECT excludes the column
+// entirely, so there's nothing here that could leak one.
+async function getLoyaltyProgramInfo({ shops, start, end, topRegulars }) {
+  const resolvedShops = resolveShops(shops);
+  const todayStr = todayMelbourneStr();
+  const endDate = /^\d{4}-\d{2}-\d{2}$/.test(end || "") ? end : todayStr;
+  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(start || "") ? start : addDaysISO(endDate, -6);
+  const limit = Math.min(Math.max(Number(topRegulars) || 10, 1), 50);
+
+  const lines = [`SQUARE LOYALTY — ${startDate} to ${endDate} (today not included yet — saves tonight)`, ""];
+
+  for (const orderingSlug of resolvedShops) {
+    const reportingSlug = toReportingSlug(orderingSlug);
+    const shopName = ALL_SHOP_NAMES[orderingSlug] || orderingSlug;
+    if (!LOYALTY_SHOPS[reportingSlug]) {
+      lines.push(`${shopName}: no loyalty program set up yet.`, "");
+      continue;
+    }
+
+    const memberCount = getLoyaltyMemberCount(db, reportingSlug);
+    const regulars = getTopLoyaltyRegulars(db, reportingSlug, limit);
+    const activity = getLoyaltyActivity(db, reportingSlug, startDate, endDate);
+    const pointsEarned = activity.reduce((s, r) => s + r.points_earned, 0);
+    const pointsRedeemed = activity.reduce((s, r) => s + r.points_redeemed, 0);
+    const rewardsRedeemed = activity.reduce((s, r) => s + r.rewards_redeemed_count, 0);
+    const newMembers = activity.reduce((s, r) => s + r.new_members, 0);
+
+    lines.push(`${shopName}:`);
+    lines.push(`  Members: ${memberCount}`);
+    lines.push(
+      `  ${startDate} to ${endDate}: ${pointsEarned} points earned, ${pointsRedeemed} points spent creating rewards, ${rewardsRedeemed} reward(s) actually redeemed, ${newMembers} new member(s).`
+    );
+    if (regulars.length > 0) {
+      lines.push(`  Top ${regulars.length} by lifetime points:`);
+      regulars.forEach((r, i) => {
+        lines.push(
+          `    ${i + 1}. ${r.name || "(no name on file)"} — ${r.lifetime_points} lifetime points, ${r.points_balance} balance${
+            r.last_visit_at ? `, last seen ${r.last_visit_at}` : ""
+          }`
+        );
+      });
+    } else {
+      lines.push(`  No members yet.`);
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
 // Rostered but never clocked in, for a date range (defaults to just today if
 // start/end aren't given). Matches by (person, date) only — a rostered
 // person who has ANY actual shift that day is considered to have shown up,
@@ -1525,6 +1582,7 @@ function getServer() {
             "- get_todays_labour_progress: today only — hours/cost worked so far vs full-day rostered hours (Tanda's schedule has no $ cost, so rostered is hours-only), labour % vs sales so far.",
             "- get_roster: who's rostered/scheduled on any date — past, today, or future (as far as it's been published).",
             "- get_staff_pay_rate: a staff member's base hourly rate from Tanda (refreshed weekly), loose name match. No standalone weekend/public-holiday rate exists in Tanda — a specific worked shift's actual penalty-adjusted cost is in search_labour instead.",
+            "- get_loyalty_program: Square Loyalty, Essendon only (a program-less shop is reported explicitly, never as zero) — member count, top regulars by lifetime points, points earned/spent-on-rewards/rewards-redeemed over a date range. Never includes phone numbers.",
             "- search_no_shows: flags anyone rostered who hasn't clocked in — today (once their start time's passed) or a past range.",
             "- search_invoices: what a shop was charged by the central kitchen (food/paper goods/grab n go), by week.",
             "- search_kitchen_orders: raw quantities a shop ordered from the central kitchen (not the $ invoice view).",
@@ -1676,6 +1734,21 @@ function getServer() {
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
     }
+  );
+
+  server.registerTool(
+    "get_loyalty_program",
+    {
+      description:
+        "Square Loyalty — currently Essendon only. A shop with no program yet is reported explicitly (\"no program yet\"), never as zero. Gives: member count, points earned/spent-on-rewards/rewards-actually-redeemed over a date range (default last 7 days), new members in that range, and the top N regulars by lifetime points (name, lifetime points, balance, last visit — never phone numbers, which aren't exposed by any tool). Past dates are from the saved nightly snapshot; today isn't included yet (saves tonight). Read-only.",
+      inputSchema: {
+        shops: shopsField,
+        start: z.string().regex(DATE_RE).optional().describe("Default: 6 days before end"),
+        end: z.string().regex(DATE_RE).optional().describe("Default: today"),
+        topRegulars: z.number().int().min(1).max(50).optional().describe("How many top regulars to list by lifetime points (default 10)"),
+      },
+    },
+    async (args) => ({ content: [{ type: "text", text: await getLoyaltyProgramInfo(args) }] })
   );
 
   server.registerTool(

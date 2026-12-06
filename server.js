@@ -43,6 +43,12 @@ const {
   runPayRateRefreshIfDue,
   listPayRates,
   findPayRateByName,
+  refreshLoyaltyMembers,
+  runLoyaltyNightlyIfDue,
+  getLoyaltyMemberCount,
+  getTopLoyaltyRegulars,
+  getLoyaltyActivity,
+  listLoyaltyMembers,
 } = require("./snapshot-jobs");
 const { runLabourAudit, getLabourAuditStatus } = require("./labour-audit");
 
@@ -505,6 +511,7 @@ setInterval(sendCookieBakeListIfDue, 1000 * 60 * 60);
 // retry-count/alert logic for when it gives up and emails instead.
 setInterval(() => runNightlySnapshotIfDue(db, sendEmail, DAILY_REPORT_EMAIL_TO), 1000 * 60 * 10);
 setInterval(() => runPayRateRefreshIfDue(db), 1000 * 60 * 10);
+setInterval(() => runLoyaltyNightlyIfDue(db), 1000 * 60 * 10);
 sendDailyBackupIfDue();
 sendWeeklySummaryIfDue();
 sendDailyShopReportsIfDue();
@@ -2233,6 +2240,31 @@ app.post("/kitchen/admin/pay-rates/refresh", requireAuth, requireRole("kitchen")
   }
 });
 
+// Square Loyalty — Essendon only (see LOYALTY_SHOPS in shop-reports.js).
+// Admin-only — never linked from or rendered on any shop/staff-facing page,
+// and the member list here never includes phone numbers.
+app.get("/kitchen/admin/loyalty", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shopSlug = "essendon";
+  const today = melbourneDateString();
+  const start = addDays(today, -14);
+  res.render("kitchen-loyalty", {
+    memberCount: getLoyaltyMemberCount(db, shopSlug),
+    regulars: getTopLoyaltyRegulars(db, shopSlug, 10),
+    activity: getLoyaltyActivity(db, shopSlug, start, addDays(today, -1)),
+    refreshed: req.query.refreshed === "1",
+    error: req.query.error || null,
+  });
+});
+
+app.post("/kitchen/admin/loyalty/refresh", requireAuth, requireRole("kitchen"), async (req, res) => {
+  try {
+    await refreshLoyaltyMembers(db, "essendon");
+    res.redirect("/kitchen/admin/loyalty?refreshed=1");
+  } catch (err) {
+    res.redirect(`/kitchen/admin/loyalty?error=${encodeURIComponent(err.message)}`);
+  }
+});
+
 // Someone whose Tanda shifts are filed under the wrong shop (their Tanda
 // department doesn't match where they actually work) — see
 // staff_shop_reassignments in db.js and shiftBelongsToShop in shop-reports.js,
@@ -2672,54 +2704,6 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
-
-// TEMP: probe Square's Loyalty API against Essendon's real account before
-// building the loyalty feature on top of it.
-app.get("/kitchen/admin/debug-square-loyalty", requireAuth, requireRole("kitchen"), async (req, res) => {
-  const token = process.env.SQUARE_ACCESS_TOKEN;
-  if (!token) return res.status(500).json({ error: "SQUARE_ACCESS_TOKEN missing" });
-  const headers = { "Square-Version": "2025-01-23", Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  const mode = req.query.mode || "program";
-  try {
-    if (mode === "program") {
-      const r = await fetch("https://connect.squareup.com/v2/loyalty/programs/main", { headers });
-      return res.status(r.status).type("application/json").send(await r.text());
-    }
-    if (mode === "accounts") {
-      const r = await fetch("https://connect.squareup.com/v2/loyalty/accounts/search", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ limit: 5 }),
-      });
-      return res.status(r.status).type("application/json").send(await r.text());
-    }
-    if (mode === "events") {
-      const start = req.query.start || "2026-11-01T00:00:00Z";
-      const end = req.query.end || "2026-12-07T00:00:00Z";
-      const r = await fetch("https://connect.squareup.com/v2/loyalty/events/search", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          query: { filter: { date_time_filter: { created_at: { start_at: start, end_at: end } } } },
-          limit: 10,
-        }),
-      });
-      return res.status(r.status).type("application/json").send(await r.text());
-    }
-    if (mode === "customers") {
-      const ids = (req.query.ids || "").split(",").filter(Boolean);
-      const r = await fetch("https://connect.squareup.com/v2/customers/bulk-retrieve", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ customer_ids: ids }),
-      });
-      return res.status(r.status).type("application/json").send(await r.text());
-    }
-    res.status(400).json({ error: "unknown mode" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db

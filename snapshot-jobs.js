@@ -27,6 +27,11 @@ const {
   shiftBelongsToShop,
   getStaffReassignmentMap,
   cogsDisplayName,
+  LOYALTY_SHOPS,
+  fetchLoyaltyAccounts,
+  fetchLoyaltyEvents,
+  fetchCustomersBulk,
+  customerDisplayName,
 } = require("./shop-reports");
 const { COGS_BY_SHOP } = require("./cogs-data");
 
@@ -869,6 +874,141 @@ function removeStaffReassignment(db, tandaUserId) {
   db.prepare("DELETE FROM staff_shop_reassignments WHERE tanda_user_id = ?").run(tandaUserId);
 }
 
+// ---------- Square Loyalty (admin-only — Essendon only for now) ----------
+
+async function refreshLoyaltyMembers(db, shopSlug) {
+  const config = LOYALTY_SHOPS[shopSlug];
+  if (!config) throw new Error(`No loyalty program configured for ${shopSlug}`);
+  const accounts = await fetchLoyaltyAccounts(config.squareTokenEnvVar);
+  const customerIds = [...new Set(accounts.map((a) => a.customer_id).filter(Boolean))];
+  const customers = await fetchCustomersBulk(config.squareTokenEnvVar, customerIds);
+
+  const upsert = db.prepare(
+    `INSERT INTO loyalty_members (shop_slug, loyalty_account_id, customer_id, name, phone, points_balance, lifetime_points, enrolled_at, saved_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(shop_slug, loyalty_account_id) DO UPDATE SET
+       customer_id = excluded.customer_id, name = excluded.name, phone = excluded.phone,
+       points_balance = excluded.points_balance, lifetime_points = excluded.lifetime_points,
+       enrolled_at = excluded.enrolled_at, saved_at = CURRENT_TIMESTAMP`
+  );
+  const tx = db.transaction(() => {
+    for (const a of accounts) {
+      const customer = customers[a.customer_id];
+      const name = customerDisplayName(customer);
+      const phone = customer?.phone_number || a.mapping?.phone_number || null;
+      upsert.run(shopSlug, a.id, a.customer_id || null, name, phone, a.balance || 0, a.lifetime_points || 0, a.enrolled_at || null);
+    }
+  });
+  tx();
+  return { count: accounts.length };
+}
+
+// Points/rewards for one day, from Loyalty events. CREATE_REWARD is when
+// points are spent turning into a reward (points_redeemed); REDEEM_REWARD
+// is when that reward is actually applied to an order (rewards_redeemed_
+// count) — the two can differ if a reward is created but never used.
+async function snapshotLoyaltyDay(db, shopSlug, dateStr) {
+  const config = LOYALTY_SHOPS[shopSlug];
+  if (!config) throw new Error(`No loyalty program configured for ${shopSlug}`);
+  const { startUtc, endUtc } = melbourneDayRangeUtc(dateStr);
+  const events = await fetchLoyaltyEvents(config.squareTokenEnvVar, startUtc.toISOString(), endUtc.toISOString());
+
+  let pointsEarned = 0;
+  let pointsRedeemed = 0;
+  let rewardsRedeemedCount = 0;
+  const visitedAccountIds = new Set();
+  for (const e of events) {
+    if (e.type === "ACCUMULATE_POINTS") {
+      pointsEarned += e.accumulate_points?.points || 0;
+      if (e.loyalty_account_id) visitedAccountIds.add(e.loyalty_account_id);
+    } else if (e.type === "ACCUMULATE_PROMOTION_POINTS") {
+      pointsEarned += e.accumulate_promotion_points?.points || 0;
+    } else if (e.type === "CREATE_REWARD") {
+      pointsRedeemed += Math.abs(e.create_reward?.points || 0);
+    } else if (e.type === "REDEEM_REWARD") {
+      rewardsRedeemedCount += 1;
+    }
+  }
+
+  const newMembers = db
+    .prepare("SELECT COUNT(*) AS c FROM loyalty_members WHERE shop_slug = ? AND substr(enrolled_at, 1, 10) = ?")
+    .get(shopSlug, dateStr).c;
+
+  if (visitedAccountIds.size > 0) {
+    const bump = db.prepare("UPDATE loyalty_members SET last_visit_at = ? WHERE shop_slug = ? AND loyalty_account_id = ?");
+    const tx = db.transaction(() => {
+      for (const id of visitedAccountIds) bump.run(dateStr, shopSlug, id);
+    });
+    tx();
+  }
+
+  db.prepare(
+    `INSERT INTO loyalty_daily_activity (shop_slug, date, points_earned, points_redeemed, rewards_redeemed_count, new_members)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(shop_slug, date) DO UPDATE SET
+       points_earned = excluded.points_earned, points_redeemed = excluded.points_redeemed,
+       rewards_redeemed_count = excluded.rewards_redeemed_count, new_members = excluded.new_members, saved_at = CURRENT_TIMESTAMP`
+  ).run(shopSlug, dateStr, pointsEarned, pointsRedeemed, rewardsRedeemedCount, newMembers);
+
+  return { pointsEarned, pointsRedeemed, rewardsRedeemedCount, newMembers };
+}
+
+let loyaltyRunInProgress = false;
+
+// Same 3am window as the main snapshot job — only actually does anything
+// once per day (checked via loyalty_daily_activity), so polling often is safe.
+async function runLoyaltyNightlyIfDue(db) {
+  const melbourneHour = Number(
+    new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", hourCycle: "h23", hour: "2-digit" }).format(new Date())
+  );
+  if (melbourneHour !== SNAPSHOT_HOUR) return;
+  if (loyaltyRunInProgress) return;
+  const shops = Object.keys(LOYALTY_SHOPS);
+  if (shops.length === 0) return;
+
+  const todayStr = todayMelbourneStr();
+  const yesterday = addDaysISO(todayStr, -1);
+  const allDone = shops.every((slug) => db.prepare("SELECT 1 FROM loyalty_daily_activity WHERE shop_slug = ? AND date = ?").get(slug, yesterday));
+  if (allDone) return;
+
+  loyaltyRunInProgress = true;
+  try {
+    for (const slug of shops) {
+      try {
+        await refreshLoyaltyMembers(db, slug);
+        await snapshotLoyaltyDay(db, slug, yesterday);
+      } catch (err) {
+        console.error(`Loyalty nightly failed for ${slug}:`, err.message);
+      }
+    }
+  } finally {
+    loyaltyRunInProgress = false;
+  }
+}
+
+function getLoyaltyMemberCount(db, shopSlug) {
+  return db.prepare("SELECT COUNT(*) AS c FROM loyalty_members WHERE shop_slug = ?").get(shopSlug).c;
+}
+
+// Never selects phone — callers of this function physically cannot leak it.
+function getTopLoyaltyRegulars(db, shopSlug, limit = 10) {
+  return db
+    .prepare(
+      "SELECT name, points_balance, lifetime_points, last_visit_at FROM loyalty_members WHERE shop_slug = ? ORDER BY lifetime_points DESC LIMIT ?"
+    )
+    .all(shopSlug, limit);
+}
+
+function getLoyaltyActivity(db, shopSlug, start, end) {
+  return db.prepare("SELECT * FROM loyalty_daily_activity WHERE shop_slug = ? AND date >= ? AND date <= ? ORDER BY date").all(shopSlug, start, end);
+}
+
+function listLoyaltyMembers(db, shopSlug) {
+  return db
+    .prepare("SELECT name, points_balance, lifetime_points, enrolled_at, last_visit_at FROM loyalty_members WHERE shop_slug = ? ORDER BY lifetime_points DESC")
+    .all(shopSlug);
+}
+
 // ---------- Staff pay rates (admin-only) ----------
 
 async function refreshPayRates(db) {
@@ -964,4 +1104,11 @@ module.exports = {
   runPayRateRefreshIfDue,
   listPayRates,
   findPayRateByName,
+  refreshLoyaltyMembers,
+  snapshotLoyaltyDay,
+  runLoyaltyNightlyIfDue,
+  getLoyaltyMemberCount,
+  getTopLoyaltyRegulars,
+  getLoyaltyActivity,
+  listLoyaltyMembers,
 };

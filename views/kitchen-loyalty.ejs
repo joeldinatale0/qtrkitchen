@@ -1,0 +1,75 @@
+<%- include('partials/head', { title: "Loyalty — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <p class="muted"><a href="/kitchen/admin/data-health">&larr; Data Health</a></p>
+  <h1>Loyalty — QTR Essendon</h1>
+  <p class="subtitle">
+    Square Loyalty, Essendon only — Highpoint and Quarter Two don't have a loyalty program yet.
+    1 point per $1 spent (after tax); 50 points = 100% off an item in the Coffee category.
+    Members refresh nightly; today's activity isn't saved yet (saves tonight).
+    Phone numbers are stored for matching members but never shown here.
+  </p>
+
+  <% if (refreshed) { %>
+    <div class="success-banner">Members refreshed from Square.</div>
+  <% } %>
+  <% if (error) { %>
+    <p class="error"><%= error %></p>
+  <% } %>
+
+  <div class="card" style="max-width: 320px; margin-bottom: 20px;">
+    <p class="item-name" style="margin-bottom: 4px;">Members</p>
+    <p style="font-size: 2em; font-weight: 700; margin: 0;"><%= memberCount %></p>
+  </div>
+
+  <h2>Top 10 Regulars (by lifetime points)</h2>
+  <div class="card" style="margin-bottom: 20px;">
+    <% if (regulars.length === 0) { %>
+      <p class="muted" style="margin: 0;">No members yet.</p>
+    <% } else { %>
+      <table>
+        <thead><tr><th>Name</th><th>Lifetime Points</th><th>Balance</th><th>Last Visit</th></tr></thead>
+        <tbody>
+          <% regulars.forEach(function(r) { %>
+            <tr>
+              <td><%= r.name || '(no name on file)' %></td>
+              <td><%= r.lifetime_points %></td>
+              <td><%= r.points_balance %></td>
+              <td class="muted"><%= r.last_visit_at ? formatDate(r.last_visit_at) : 'n/a' %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    <% } %>
+  </div>
+
+  <h2>Daily Activity (last 14 days)</h2>
+  <div class="card">
+    <% if (activity.length === 0) { %>
+      <p class="muted" style="margin: 0;">No activity saved yet.</p>
+    <% } else { %>
+      <table>
+        <thead><tr><th>Date</th><th>Points Earned</th><th>Points Spent on Rewards</th><th>Rewards Redeemed</th><th>New Members</th></tr></thead>
+        <tbody>
+          <% activity.slice().reverse().forEach(function(a) { %>
+            <tr>
+              <td><%= formatDate(a.date) %></td>
+              <td><%= a.points_earned %></td>
+              <td><%= a.points_redeemed %></td>
+              <td><%= a.rewards_redeemed_count %></td>
+              <td><%= a.new_members %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    <% } %>
+  </div>
+
+  <form method="POST" action="/kitchen/admin/loyalty/refresh" style="margin-top: 20px;">
+    <button class="btn btn-small" type="submit">Refresh members now</button>
+  </form>
+</div>
+
+</body>
+</html>
