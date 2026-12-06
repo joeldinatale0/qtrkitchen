@@ -2705,6 +2705,27 @@ function parseManualCateringItems(text) {
     });
 }
 
+// TEMP: verify the 12-month backfill — per shop, earliest/latest saved
+// date, how many of those days had real (non-zero) sales vs a $0
+// placeholder (expected for dates before a shop was even on Square), and
+// the earliest date with real transaction data.
+app.get("/kitchen/admin/debug-backfill-coverage", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shops = Object.keys(SHOP_INTEGRATIONS);
+  const result = shops.map((slug) => {
+    const row = db
+      .prepare(
+        `SELECT MIN(date) AS earliest, MAX(date) AS latest, COUNT(*) AS total_days,
+                SUM(CASE WHEN net_sales_cents > 0 THEN 1 ELSE 0 END) AS days_with_sales,
+                MIN(CASE WHEN net_sales_cents > 0 THEN date END) AS earliest_real_sales_date
+         FROM square_daily_totals WHERE shop_slug = ?`
+      )
+      .get(slug);
+    const txRow = db.prepare("SELECT COUNT(*) AS c, MIN(date) AS earliest FROM square_transactions WHERE shop_slug = ?").get(slug);
+    return { slug, ...row, transactionRows: txRow.c, earliestTransactionDate: txRow.earliest };
+  });
+  res.json(result);
+});
+
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(
