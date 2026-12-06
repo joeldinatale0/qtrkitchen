@@ -2177,7 +2177,7 @@ app.get("/kitchen/admin/data-health", requireAuth, requireRole("kitchen"), (req,
 });
 
 app.post("/kitchen/admin/data-health/backfill", requireAuth, requireRole("kitchen"), (req, res) => {
-  const days = Math.min(Math.max(Number(req.body.days) || 30, 1), 90);
+  const days = Math.min(Math.max(Number(req.body.days) || 30, 1), 400);
   const result = runBackfill(db, days);
   res.redirect(`/kitchen/admin/data-health?${result.started ? "started=1" : "alreadyRunning=1"}`);
 });
