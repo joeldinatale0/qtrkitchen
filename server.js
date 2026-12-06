@@ -2673,6 +2673,45 @@ function parseManualCateringItems(text) {
     });
 }
 
+// TEMP: probe Square's Loyalty API against Essendon's real account before
+// building the loyalty feature on top of it.
+app.get("/kitchen/admin/debug-square-loyalty", requireAuth, requireRole("kitchen"), async (req, res) => {
+  const token = process.env.SQUARE_ACCESS_TOKEN;
+  if (!token) return res.status(500).json({ error: "SQUARE_ACCESS_TOKEN missing" });
+  const headers = { "Square-Version": "2025-01-23", Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const mode = req.query.mode || "program";
+  try {
+    if (mode === "program") {
+      const r = await fetch("https://connect.squareup.com/v2/loyalty/programs/main", { headers });
+      return res.status(r.status).type("application/json").send(await r.text());
+    }
+    if (mode === "accounts") {
+      const r = await fetch("https://connect.squareup.com/v2/loyalty/accounts/search", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ limit: 5 }),
+      });
+      return res.status(r.status).type("application/json").send(await r.text());
+    }
+    if (mode === "events") {
+      const start = req.query.start || "2026-11-01T00:00:00Z";
+      const end = req.query.end || "2026-12-07T00:00:00Z";
+      const r = await fetch("https://connect.squareup.com/v2/loyalty/events/search", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          query: { filter: { date_time_filter: { created_at: { start_at: start, end_at: end } } } },
+          limit: 10,
+        }),
+      });
+      return res.status(r.status).type("application/json").send(await r.text());
+    }
+    res.status(400).json({ error: "unknown mode" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(
