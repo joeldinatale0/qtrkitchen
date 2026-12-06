@@ -2641,6 +2641,22 @@ function parseManualCateringItems(text) {
     });
 }
 
+// TEMP: probe Tanda's undocumented show_wages param on /users, to see the
+// real response shape before building the pay-rates feature on top of it.
+app.get("/kitchen/admin/debug-tanda-wages", requireAuth, requireRole("kitchen"), async (req, res) => {
+  if (!process.env.TANDA_ACCESS_TOKEN) return res.status(500).json({ error: "TANDA_ACCESS_TOKEN missing" });
+  const path = req.query.id ? `users/${req.query.id}` : "users";
+  try {
+    const r = await fetch(`https://my.tanda.co/api/v2/${path}?show_wages=true`, {
+      headers: { Authorization: `Bearer ${process.env.TANDA_ACCESS_TOKEN}` },
+    });
+    const text = await r.text();
+    res.status(r.status).type("application/json").send(text);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(
