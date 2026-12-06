@@ -44,6 +44,7 @@ const {
   listPayRates,
   findPayRateByName,
   refreshLoyaltyMembers,
+  snapshotLoyaltyDay,
   runLoyaltyNightlyIfDue,
   getLoyaltyMemberCount,
   getTopLoyaltyRegulars,
@@ -2704,6 +2705,18 @@ function parseManualCateringItems(text) {
       return { name, qty, amount };
     });
 }
+
+// TEMP: manually snapshot a past day's loyalty activity (the program is
+// brand new, created 4 Dec, so there's no nightly history yet to backfill
+// from — this fills in the couple of days since it started).
+app.post("/kitchen/admin/debug-snapshot-loyalty-day", requireAuth, requireRole("kitchen"), async (req, res) => {
+  try {
+    const result = await snapshotLoyaltyDay(db, "essendon", req.query.date);
+    res.json({ ok: true, date: req.query.date, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
