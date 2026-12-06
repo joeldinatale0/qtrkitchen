@@ -2641,33 +2641,6 @@ function parseManualCateringItems(text) {
     });
 }
 
-// TEMP: verify the 5pm-cutoff fix — hourly breakdown for a shop/date, plus
-// the saved daily total and the saved report snapshot, side by side.
-// TEMP: list distinct item names matching a substring, across all shops —
-// to check which old/new catalog names actually appear in the stored data.
-app.get("/kitchen/admin/debug-item-names", requireAuth, requireRole("kitchen"), (req, res) => {
-  const needle = `%${req.query.contains || ""}%`;
-  const rows = db
-    .prepare(
-      "SELECT shop_slug, item_name, variation_name, COUNT(*) AS days, SUM(quantity) AS total_qty, MIN(date) AS first_seen, MAX(date) AS last_seen FROM square_item_sales WHERE item_name LIKE ? COLLATE NOCASE GROUP BY shop_slug, item_name, variation_name ORDER BY shop_slug, item_name"
-    )
-    .all(needle);
-  res.json(rows);
-});
-
-app.get("/kitchen/admin/debug-hourly-vs-snapshot", requireAuth, requireRole("kitchen"), (req, res) => {
-  const shopSlug = req.query.shop;
-  const date = req.query.date;
-  const hourly = db
-    .prepare("SELECT hour, net_sales_cents, transaction_count FROM square_hourly_sales WHERE shop_slug = ? AND date = ? ORDER BY hour")
-    .all(shopSlug, date);
-  const daily = db.prepare("SELECT * FROM square_daily_totals WHERE shop_slug = ? AND date = ?").get(shopSlug, date);
-  const snapshot = db.prepare("SELECT * FROM daily_shop_snapshots WHERE shop_slug = ? AND report_date = ?").get(shopSlug, date);
-  const before5pmCents = hourly.filter((h) => h.hour < 17).reduce((s, h) => s + h.net_sales_cents, 0);
-  const after5pmCents = hourly.filter((h) => h.hour >= 17).reduce((s, h) => s + h.net_sales_cents, 0);
-  res.json({ shopSlug, date, hourly, daily, snapshot, before5pmCents, after5pmCents });
-});
-
 app.get("/kitchen/admin/debug-catering-manual-rows", requireAuth, requireRole("kitchen"), (req, res) => {
   const rows = db
     .prepare(

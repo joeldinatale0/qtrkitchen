@@ -343,9 +343,19 @@ function matchesAnyNeedle(name, needles) {
 // one product's sales trend across the rename. Collapses a known old name
 // to its current canonical name before grouping; matching (matchesAnyNeedle
 // above) is unaffected, since a substring search already catches either
-// name. Add a pair here whenever an item gets renamed in Square.
+// name. Confirmed against real square_item_sales data (Essendon's Grab n Go
+// lineup was renamed "[Flavor] [type]" -> "[Flavor] protein [type]" on
+// 2 Dec 2026; Highpoint is partway through the same rename as of 5 Dec).
+// "Yoghurt strawberry" has no confirmed successor name yet — add it once one
+// shows up in real data. Add a pair here whenever another item is renamed.
 const ITEM_NAME_ALIASES = {
-  "nutella protein oats": "Oats - Nutella",
+  "oats nutella": "Nutella protein oats",
+  "oats biscoff": "Biscoff protein oats",
+  "oats vanilla": "Vanilla protein oats",
+  "chia blueberry": "Blueberry protein chia pudding",
+  "chia mango": "Mango protein chia pudding",
+  "yoghurt blueberry": "Blueberry yoghurt & granola",
+  "yoghurt mango": "Mango yoghurt & granola",
 };
 function canonicalItemName(name) {
   const trimmed = (name || "").trim();
@@ -1505,7 +1515,7 @@ function getServer() {
             "SHOPS: essendon, highpoint, mooneeponds (= Quarter Two, display name used elsewhere), melbournecentral.",
             "melbournecentral has no Square/Tanda connection (no sales/labour/report data), but has invoices/orders/EOD cash like the others.",
             "",
-            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Oats vanilla\", \"Chia blueberry\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) — already included in net sales, just shown separately too.",
+            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\",\"protein\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Vanilla protein oats\", \"Blueberry protein chia pudding\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. Essendon's Grab n Go items were renamed \"[Flavor] [type]\" -> \"[Flavor] protein [type]\" on 2 Dec 2026 (Highpoint partway through the same rename); groupBy \"item\"/\"top_sellers\" already collapses known old/new name pairs into one row (see ITEM_NAME_ALIASES) so a trend isn't split by the rename — tell Joel if you spot an unaliased rename so it can be added. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) — already included in net sales, just shown separately too.",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
             "- search_square_transactions: itemised list of every Square transaction in a shop/date range (time, total, items, discount, payment type incl. \"Uber Eats payment\"). Past dates are instant (saved in square_transactions by the nightly snapshot job), today is live.",
             "- square_uber_item_sales (query_database table, not its own tool): per-shop per-day item sales via Uber Eats only (item_name, variation_name, quantity, net_revenue_cents) — from UBER_EATS_TRACKING_START_DATE onward. Sum/sort this over a date range to answer \"what sells best/worst on Uber Eats at X\" — query_database can do that directly.",
