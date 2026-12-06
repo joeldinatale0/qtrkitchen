@@ -25,7 +25,9 @@ const {
   todayMelbourneStr,
   shiftBelongsToShop,
   getStaffReassignmentMap,
+  cogsDisplayName,
 } = require("./shop-reports");
+const { COGS_BY_SHOP } = require("./cogs-data");
 
 // Australian super guarantee rate, FY2025-26 — Tanda's own cost/cost_breakdown
 // fields are wage cost only (confirmed against real shift data: {award_cost,
@@ -379,6 +381,165 @@ async function snapshotTandaDay(db, shopSlug, dateStr, isBackfill) {
   return { noClockOutCount, missingCostShifts };
 }
 
+// The derived daily report (net sales, labour %, COGS %, prime cost %) —
+// what the AI search's "report" domain queries as a trend — computed
+// entirely from the already-saved square_*/tanda_* tables rather than a
+// live Square/Tanda call. Only meaningful once BOTH of a day's square_*
+// and tanda_* rows exist, which is why this is always called from
+// snapshotShopDay below, right after both succeed: that one call site
+// covers the nightly job (yesterday), its 3-day Tanda re-check, and any
+// manual backfill/rebuild, so a late Tanda approval or a Square refund
+// picked up by any of those automatically refreshes this derived figure
+// too, not just the raw tables it's built from.
+function computeReportSnapshotFromStore(db, shopSlug, dateStr) {
+  const daily = db.prepare("SELECT * FROM square_daily_totals WHERE shop_slug = ? AND date = ?").get(shopSlug, dateStr);
+  if (!daily) return null;
+  const tanda = db.prepare("SELECT * FROM tanda_daily_labour WHERE shop_slug = ? AND date = ?").get(shopSlug, dateStr);
+  const itemRows = db
+    .prepare("SELECT item_name, variation_name, quantity FROM square_item_sales WHERE shop_slug = ? AND date = ?")
+    .all(shopSlug, dateStr);
+
+  const cogsMap = COGS_BY_SHOP[shopSlug] || {};
+  let cogsDollars = 0;
+  for (const r of itemRows) {
+    const unitCogsCents = cogsMap[cogsDisplayName({ name: r.item_name, variation_name: r.variation_name })];
+    if (unitCogsCents !== undefined) cogsDollars += (unitCogsCents * r.quantity) / 100;
+  }
+
+  // Off-platform revenue/labour corrections — same tables buildDailyShopReport
+  // applies live, applied here identically so a past day's figure matches
+  // what the live report would have shown once everything's finalized.
+  const salesAdj = db
+    .prepare("SELECT SUM(amount_cents_delta) AS cents FROM sales_adjustments WHERE report_date = ? AND shop_slug = ?")
+    .get(dateStr, shopSlug);
+  const otherRevenueCents = (salesAdj && salesAdj.cents) || 0;
+  const labourAdj = db
+    .prepare("SELECT SUM(hours_delta) AS hours, SUM(cost_cents_delta) AS cost_cents FROM labour_adjustments WHERE report_date = ? AND shop_slug = ?")
+    .get(dateStr, shopSlug);
+
+  const netSalesCents = daily.net_sales_cents + otherRevenueCents;
+  const netSales = netSalesCents / 100;
+
+  const labourHours = (tanda ? tanda.total_hours : 0) + ((labourAdj && labourAdj.hours) || 0);
+  // No shifts saved that day at all -> no labour cost figure (null, not $0),
+  // matching how the live report treats a day Tanda has no cost for.
+  let labourCostCents = tanda && tanda.total_hours > 0 ? tanda.total_cost_cents : null;
+  if (labourCostCents !== null && labourAdj && labourAdj.cost_cents) labourCostCents += labourAdj.cost_cents;
+
+  const cogsCents = Math.round(cogsDollars * 100);
+  const cogsPct = netSales ? (cogsCents / 100 / netSales) * 100 : null;
+  const labourPct = labourCostCents !== null && netSales ? (labourCostCents / 100 / netSales) * 100 : null;
+  const primeCostPct = labourPct !== null && cogsPct !== null ? labourPct + cogsPct : null;
+
+  const weekday = new Date(dateStr + "T00:00:00").getDay();
+  const target = db.prepare("SELECT target_cents FROM shop_sales_targets WHERE shop_slug = ? AND weekday = ?").get(shopSlug, weekday);
+
+  return {
+    shopSlug,
+    dateStr,
+    netSalesCents,
+    squareNetSalesCents: daily.net_sales_cents, // for the discrepancy check below — before off-platform adjustments
+    transactionCount: daily.transaction_count,
+    avgSpendCents: daily.transaction_count ? Math.round(netSalesCents / daily.transaction_count) : 0,
+    discountsCents: daily.discounts_cents,
+    targetCents: target ? target.target_cents : null,
+    labourHours,
+    labourCostCents,
+    labourPct,
+    cogsCents,
+    cogsPct,
+    primeCostPct,
+  };
+}
+
+function saveReportSnapshot(db, shopSlug, dateStr) {
+  const snap = computeReportSnapshotFromStore(db, shopSlug, dateStr);
+  if (!snap) return null;
+  db.prepare(
+    `INSERT INTO daily_shop_snapshots
+       (shop_slug, report_date, net_sales_cents, transaction_count, avg_spend_cents, discounts_cents,
+        target_cents, labour_hours, labour_cost_cents, labour_pct, cogs_cents, cogs_pct, prime_cost_pct)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(shop_slug, report_date) DO UPDATE SET
+       net_sales_cents=excluded.net_sales_cents, transaction_count=excluded.transaction_count,
+       avg_spend_cents=excluded.avg_spend_cents, discounts_cents=excluded.discounts_cents,
+       target_cents=excluded.target_cents, labour_hours=excluded.labour_hours,
+       labour_cost_cents=excluded.labour_cost_cents, labour_pct=excluded.labour_pct,
+       cogs_cents=excluded.cogs_cents, cogs_pct=excluded.cogs_pct, prime_cost_pct=excluded.prime_cost_pct,
+       saved_at=CURRENT_TIMESTAMP`
+  ).run(
+    shopSlug,
+    dateStr,
+    snap.netSalesCents,
+    snap.transactionCount,
+    snap.avgSpendCents,
+    snap.discountsCents,
+    snap.targetCents,
+    snap.labourHours,
+    snap.labourCostCents,
+    snap.labourPct,
+    snap.cogsCents,
+    snap.cogsPct,
+    snap.primeCostPct
+  );
+  return snap;
+}
+
+// Rebuilds daily_shop_snapshots for every date in range, across every
+// reporting shop, straight from the permanent store — always overwrites
+// (unlike the old live-fetch backfill this replaces, which skipped a date
+// if it already had a snapshot), since the point is to correct whatever
+// was already saved, not just fill gaps.
+function rebuildReportSnapshots(db, startDate, endDate, shopSlugs = REPORTING_SHOP_SLUGS) {
+  let saved = 0;
+  let noData = 0;
+  const errors = [];
+  let d = startDate;
+  while (d <= endDate) {
+    for (const slug of shopSlugs) {
+      try {
+        const snap = saveReportSnapshot(db, slug, d);
+        if (snap) saved++;
+        else noData++;
+      } catch (err) {
+        errors.push(`${slug} ${d}: ${err.message}`);
+      }
+    }
+    d = addDaysISO(d, 1);
+  }
+  return { saved, noData, errors };
+}
+
+// Flags any saved report whose net sales (before off-platform adjustments)
+// differ from square_daily_totals by more than $5 — should only ever be
+// nonzero for a snapshot saved the OLD way (live, before the shop's trading
+// day was over), since a store-computed snapshot is derived FROM
+// square_daily_totals and can't disagree with it.
+function findReportDiscrepancies(db, startDate, endDate, thresholdCents = 500, shopSlugs = REPORTING_SHOP_SLUGS) {
+  const placeholders = shopSlugs.map(() => "?").join(",");
+  const rows = db
+    .prepare(
+      `SELECT s.shop_slug, s.report_date, s.net_sales_cents AS snapshot_cents, t.net_sales_cents AS square_cents
+       FROM daily_shop_snapshots s
+       JOIN square_daily_totals t ON t.shop_slug = s.shop_slug AND t.date = s.report_date
+       WHERE s.shop_slug IN (${placeholders}) AND s.report_date >= ? AND s.report_date <= ?`
+    )
+    .all(...shopSlugs, startDate, endDate);
+
+  const flagged = [];
+  for (const r of rows) {
+    const salesAdj = db
+      .prepare("SELECT SUM(amount_cents_delta) AS cents FROM sales_adjustments WHERE report_date = ? AND shop_slug = ?")
+      .get(r.report_date, r.shop_slug);
+    const expectedSquareOnly = r.snapshot_cents - ((salesAdj && salesAdj.cents) || 0);
+    const diffCents = expectedSquareOnly - r.square_cents;
+    if (Math.abs(diffCents) > thresholdCents) {
+      flagged.push({ shopSlug: r.shop_slug, date: r.report_date, snapshotCents: r.snapshot_cents, squareCents: r.square_cents, diffCents });
+    }
+  }
+  return flagged;
+}
+
 async function snapshotShopDay(db, shopSlug, dateStr, { isBackfill = false } = {}) {
   let squareStatus = "ok";
   let tandaStatus = "ok";
@@ -396,6 +557,14 @@ async function snapshotShopDay(db, shopSlug, dateStr, { isBackfill = false } = {
   } catch (err) {
     tandaStatus = "failed";
     errors.push(`Tanda: ${err.message}`);
+  }
+
+  if (squareStatus === "ok" && tandaStatus === "ok") {
+    try {
+      saveReportSnapshot(db, shopSlug, dateStr);
+    } catch (err) {
+      errors.push(`Report snapshot: ${err.message}`);
+    }
   }
 
   const existing = db.prepare("SELECT retry_count FROM nightly_snapshot_log WHERE shop_slug = ? AND date = ?").get(shopSlug, dateStr);
@@ -704,6 +873,9 @@ module.exports = {
   REPORTING_SHOP_SLUGS,
   addDaysISO,
   snapshotShopDay,
+  saveReportSnapshot,
+  rebuildReportSnapshots,
+  findReportDiscrepancies,
   runNightlySnapshotIfDue,
   runBackfill,
   getBackfillStatus,

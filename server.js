@@ -36,6 +36,8 @@ const {
   setStaffReassignment,
   removeStaffReassignment,
   readSquareUberItemSales,
+  rebuildReportSnapshots,
+  findReportDiscrepancies,
 } = require("./snapshot-jobs");
 const { runLabourAudit, getLabourAuditStatus } = require("./labour-audit");
 
@@ -369,87 +371,6 @@ async function sendWeeklySummaryIfDue() {
 
 const DAILY_SHOP_REPORT_HOUR = 17; // 5:00 PM Melbourne time
 
-// Persists the computed daily report as one row of history the AI search
-// can later query as a trend — the report itself was previously computed
-// once and emailed, then thrown away.
-function saveShopSnapshot(shopSlug, report) {
-  db.prepare(
-    `INSERT INTO daily_shop_snapshots
-       (shop_slug, report_date, net_sales_cents, transaction_count, avg_spend_cents, discounts_cents,
-        target_cents, labour_hours, labour_cost_cents, labour_pct, cogs_cents, cogs_pct, prime_cost_pct)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(shop_slug, report_date) DO UPDATE SET
-       net_sales_cents=excluded.net_sales_cents, transaction_count=excluded.transaction_count,
-       avg_spend_cents=excluded.avg_spend_cents, discounts_cents=excluded.discounts_cents,
-       target_cents=excluded.target_cents, labour_hours=excluded.labour_hours,
-       labour_cost_cents=excluded.labour_cost_cents, labour_pct=excluded.labour_pct,
-       cogs_cents=excluded.cogs_cents, cogs_pct=excluded.cogs_pct, prime_cost_pct=excluded.prime_cost_pct,
-       saved_at=CURRENT_TIMESTAMP`
-  ).run(
-    shopSlug,
-    report.dateStr,
-    Math.round(report.netSales * 100),
-    report.transactionCount,
-    Math.round(report.avgSpend * 100),
-    Math.round(report.discounts * 100),
-    report.targetDollars !== null ? Math.round(report.targetDollars * 100) : null,
-    report.labourHours,
-    report.labourCost !== null ? Math.round(report.labourCost * 100) : null,
-    report.labourPct,
-    Math.round(report.cogsDollars * 100),
-    report.cogsPct,
-    report.primeCostPct
-  );
-}
-
-// One-time (re-runnable) backfill so trend/report questions work for past
-// days too, not just going forward from when daily_shop_snapshots started
-// being written to. Square/Tanda still have the underlying history for any
-// past date (buildDailyShopReport already supports an overrideDateStr) —
-// today's live $ labour cost just never applies to a backfilled past day,
-// same limit the daily report itself already has. Sequential, not
-// parallel, and gated by the same kind of lock as the search box — this
-// hits Square/Tanda once per shop per day and running it alongside a
-// live search is exactly the kind of overlap that crashed the app before.
-let backfillInProgress = false;
-
-async function backfillShopSnapshots(days) {
-  if (backfillInProgress) throw new Error("A backfill is already running");
-  backfillInProgress = true;
-  const actualTodayStr = melbourneDateString();
-  let saved = 0;
-  let skipped = 0;
-  let failed = 0;
-
-  try {
-    for (const [shopSlug, config] of Object.entries(SHOP_INTEGRATIONS)) {
-      for (let i = 1; i <= days; i++) {
-        const dateStr = addDays(actualTodayStr, -i);
-        const already = db
-          .prepare("SELECT 1 FROM daily_shop_snapshots WHERE shop_slug = ? AND report_date = ?")
-          .get(shopSlug, dateStr);
-        if (already) {
-          skipped++;
-          continue;
-        }
-        try {
-          const report = await buildDailyShopReport(db, shopSlug, config.displayName, addDays, dateStr);
-          if (!report) continue; // missing Square/Tanda credentials
-          saveShopSnapshot(shopSlug, report);
-          saved++;
-        } catch (err) {
-          failed++;
-          console.error(`Backfill failed for ${shopSlug} ${dateStr}:`, err.message);
-        }
-      }
-    }
-  } finally {
-    backfillInProgress = false;
-  }
-
-  return { days, saved, skipped, failed };
-}
-
 async function sendDailyShopReportsIfDue() {
   if (!process.env.GMAIL_APP_PASSWORD) return;
   if (melbourneHour() < DAILY_SHOP_REPORT_HOUR) return;
@@ -475,7 +396,6 @@ async function sendDailyShopReportsIfDue() {
         today,
         shopSlug
       );
-      saveShopSnapshot(shopSlug, report);
       console.log(`Daily shop report emailed for ${config.displayName}, ${today}`);
     } catch (err) {
       console.error(`Daily shop report failed for ${shopSlug}:`, err.message);
@@ -3000,36 +2920,22 @@ app.post("/kitchen/admin/update-credentials", requireAuth, requireRole("kitchen"
   });
 });
 
-// Backfills daily_shop_snapshots for the last `days` days across every
-// shop, so the AI search's "report" domain (COGS %, labour %, prime cost %
-// trend) works for the past too, not just going forward. Runs in the
-// background and emails a summary when done — for 90 days x 3 shops this
-// is ~270 Square/Tanda calls and can take several minutes.
+// Rebuilds daily_shop_snapshots (the AI search's "report" domain trend
+// data — COGS %, labour %, prime cost %) for every date in range, straight
+// from the permanent square_*/tanda_* store (see rebuildReportSnapshots in
+// snapshot-jobs.js) — no live Square/Tanda calls, so unlike the old
+// live-fetch version of this route it runs synchronously and always
+// overwrites, correcting anything already saved rather than skipping it.
+// Defaults to every date since 30 Oct 2026 (when daily_shop_snapshots
+// started) through yesterday.
 app.post("/kitchen/admin/backfill-snapshots", requireAuth, requireRole("kitchen"), (req, res) => {
-  const days = Math.min(Math.max(parseInt(req.body.days, 10) || 90, 1), 365);
+  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(req.body.start_date || "") ? req.body.start_date : "2026-10-30";
+  const endDate = /^\d{4}-\d{2}-\d{2}$/.test(req.body.end_date || "") ? req.body.end_date : addDays(melbourneDateString(), -1);
 
-  if (backfillInProgress) {
-    return res.redirect(`/kitchen?error=1&msg=${encodeURIComponent("A backfill is already running.")}`);
-  }
+  const result = rebuildReportSnapshots(db, startDate, endDate);
+  const discrepancies = findReportDiscrepancies(db, startDate, endDate);
 
-  backfillShopSnapshots(days)
-    .then((result) => {
-      console.log(`Snapshot backfill done: ${JSON.stringify(result)}`);
-      if (process.env.GMAIL_APP_PASSWORD) {
-        return sendEmail({
-          to: DAILY_REPORT_EMAIL_TO,
-          subject: `Report-trend backfill done — ${days} days`,
-          text: `Backfilled daily report snapshots for the last ${days} days across every shop.\n\nSaved: ${result.saved}\nAlready had a snapshot (skipped): ${result.skipped}\nFailed: ${result.failed}`,
-        });
-      }
-    })
-    .catch((err) => console.error("Snapshot backfill failed:", err.message));
-
-  res.redirect(
-    `/kitchen?msg=${encodeURIComponent(
-      `Backfilling the last ${days} days in the background — you'll get an email when it's done.`
-    )}`
-  );
+  res.json({ startDate, endDate, ...result, discrepancies });
 });
 
 // ---------- Kitchen: manage par levels per shop ----------

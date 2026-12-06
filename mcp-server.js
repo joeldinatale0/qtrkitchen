@@ -338,6 +338,20 @@ function matchesAnyNeedle(name, needles) {
   return needles.some((n) => lower.includes(n.toLowerCase()));
 }
 
+// Square catalog names change over time for the SAME physical product
+// (a rename, not a new item) — grouping by raw name would otherwise split
+// one product's sales trend across the rename. Collapses a known old name
+// to its current canonical name before grouping; matching (matchesAnyNeedle
+// above) is unaffected, since a substring search already catches either
+// name. Add a pair here whenever an item gets renamed in Square.
+const ITEM_NAME_ALIASES = {
+  "nutella protein oats": "Oats - Nutella",
+};
+function canonicalItemName(name) {
+  const trimmed = (name || "").trim();
+  return ITEM_NAME_ALIASES[trimmed.toLowerCase()] || trimmed;
+}
+
 async function searchSquareSales({ shops, start, end, groupBy, itemNameContains, limit, offset }) {
   if (!validDateRange(start, end)) return "Invalid date range — start must be <= end, both YYYY-MM-DD.";
   const resolvedShops = resolveShops(shops);
@@ -407,7 +421,8 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
     } else if (effectiveGroupBy === "item" || effectiveGroupBy === "top_sellers") {
       const byItem = {};
       for (const r of matchingItemRows) {
-        const key = r.variation ? `${r.name} (${r.variation})` : r.name;
+        const canonicalName = canonicalItemName(r.name);
+        const key = r.variation ? `${canonicalName} (${r.variation})` : canonicalName;
         if (!byItem[key]) byItem[key] = { qty: 0, revenueCents: 0 };
         byItem[key].qty += r.qty;
         byItem[key].revenueCents += r.revenueCents;
@@ -473,7 +488,8 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
   } else if (effectiveGroupBy === "item" || effectiveGroupBy === "top_sellers") {
     const byItem = {};
     for (const r of itemRows) {
-      const key = r.variation ? `${r.name} (${r.variation})` : r.name;
+      const canonicalName = canonicalItemName(r.name);
+      const key = r.variation ? `${canonicalName} (${r.variation})` : canonicalName;
       if (!byItem[key]) byItem[key] = { qty: 0, revenueCents: 0 };
       byItem[key].qty += r.qty;
       byItem[key].revenueCents += r.revenueCents;
