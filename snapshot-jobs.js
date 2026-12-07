@@ -34,6 +34,7 @@ const {
   customerDisplayName,
 } = require("./shop-reports");
 const { COGS_BY_SHOP } = require("./cogs-data");
+const { sendSalesToRewards } = require("./rewards-sync");
 
 // Australian super guarantee rate, FY2025-26 — Tanda's own cost/cost_breakdown
 // fields are wage cost only (confirmed against real shift data: {award_cost,
@@ -206,6 +207,10 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
     }
   });
   tx();
+
+  // Loyalty: send this day's card payments to QTR Rewards. Never throws,
+  // and does nothing unless QTR_REWARDS_URL/QTR_REWARDS_API_KEY are set.
+  await sendSalesToRewards(shopSlug, dateStr, orders, isUberEatsOrder);
 }
 
 function getSalariedRatesByUserId(db) {
