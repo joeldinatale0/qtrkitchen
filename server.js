@@ -2797,20 +2797,6 @@ app.get("/kitchen/admin/debug-catering-by-event-date", requireAuth, requireRole(
   res.json({ manualOrders, squareOrders, squareError });
 });
 
-// TEMP: generic field-update endpoint for a single manual catering row, by
-// id, via request body (not hardcoded, so no customer details land in
-// source/git history). Remove after use.
-app.post("/kitchen/admin/debug-update-catering-row", requireAuth, requireRole("kitchen"), express.json({ limit: "1mb" }), (req, res) => {
-  const { id, fields } = req.body;
-  const allowed = ["customer_name", "phone", "email", "event_date", "fulfillment", "address", "notes", "total_cents", "status", "payment_status", "surcharge_cents", "group_ref"];
-  const setCols = Object.keys(fields || {}).filter((k) => allowed.includes(k));
-  if (!id || !setCols.length) return res.status(400).json({ error: "id and at least one allowed field required" });
-
-  const setClause = setCols.map((k) => `${k} = @${k}`).join(", ");
-  const result = db.prepare(`UPDATE catering_orders_manual SET ${setClause} WHERE id = @id`).run({ id, ...fields });
-  res.json({ changes: result.changes });
-});
-
 app.post("/kitchen/catering/add", requireAuth, requireRole("kitchen"), (req, res) => {
   const { customer_name, phone, email, event_date, fulfillment, address, notes, items_text, total } = req.body;
 
