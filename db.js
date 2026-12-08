@@ -657,6 +657,19 @@ ensureColumn("stock_check_entries", "par_level", "REAL");
 ensureColumn("stock_check_entries", "par_unit", "TEXT");
 ensureColumn("stock_check_entries", "shortfall", "REAL");
 
+// Manual catering orders originally had no concept of quote/confirmed state
+// or payment — every one entered was assumed confirmed. These are nullable
+// so every pre-existing row (all confirmed, paid-status unknown) is
+// unaffected; NULL status/payment_status means "not tracked" (treat as the
+// old assumed-confirmed behaviour), not "quoted"/"unpaid".
+ensureColumn("catering_orders_manual", "status", "TEXT"); // 'quoted' | 'pending' | 'confirmed' | NULL
+ensureColumn("catering_orders_manual", "payment_status", "TEXT"); // 'paid' | 'unpaid' | NULL
+ensureColumn("catering_orders_manual", "surcharge_cents", "INTEGER"); // public holiday / weekend surcharge, if any
+// Links two or more rows that are really one quote/booking split across
+// separate event dates (e.g. a two-day job), so they can be shown together
+// without forcing them onto a single event_date.
+ensureColumn("catering_orders_manual", "group_ref", "TEXT");
+
 // The shop account seeded as "QTR Moonee Ponds" now trades as Quarter Two
 // — same account, slug and data, just a new display name.
 db.prepare(

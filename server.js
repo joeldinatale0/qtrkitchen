@@ -2638,6 +2638,10 @@ function getManualCateringOrders(start, end) {
       fulfillment: row.fulfillment || "",
       address: row.address || "",
       notes: row.notes || "",
+      status: row.status || null,
+      paymentStatus: row.payment_status || null,
+      surcharge: row.surcharge_cents !== null && row.surcharge_cents !== undefined ? row.surcharge_cents / 100 : null,
+      groupRef: row.group_ref || null,
     }));
 }
 
@@ -2791,6 +2795,47 @@ app.get("/kitchen/admin/debug-catering-by-event-date", requireAuth, requireRole(
   }
 
   res.json({ manualOrders, squareOrders, squareError });
+});
+
+// TEMP: generic bulk-load endpoint for manually entering a batch of catering
+// orders via request body (so real customer details are never hardcoded
+// into source/git history) + marking pre-existing rows done. Remove after
+// use and verifying via search_catering.
+app.post("/kitchen/admin/debug-bulk-load-catering", requireAuth, requireRole("kitchen"), (req, res) => {
+  const insert = db.prepare(
+    `INSERT INTO catering_orders_manual
+       (customer_name, phone, email, event_date, fulfillment, address, notes, items_json, total_cents, status, payment_status, surcharge_cents, group_ref)
+     VALUES (@customer_name, @phone, @email, @event_date, @fulfillment, @address, @notes, @items_json, @total_cents, @status, @payment_status, @surcharge_cents, @group_ref)`
+  );
+
+  const rows = Array.isArray(req.body.orders) ? req.body.orders : [];
+  const insertedIds = rows.map((r) =>
+    insert.run({
+      customer_name: r.customer_name || "",
+      phone: r.phone || "",
+      email: r.email || "",
+      event_date: r.event_date || "",
+      fulfillment: r.fulfillment || "",
+      address: r.address || "",
+      notes: r.notes || "",
+      items_json: JSON.stringify(r.items || []),
+      total_cents: r.total_cents ?? null,
+      status: r.status || null,
+      payment_status: r.payment_status || null,
+      surcharge_cents: r.surcharge_cents ?? null,
+      group_ref: r.group_ref || null,
+    }).lastInsertRowid
+  );
+
+  let markedDone = 0;
+  if (req.body.markPastDone) {
+    const today = melbourneDateString();
+    markedDone = db
+      .prepare(`UPDATE catering_orders_manual SET status = 'done' WHERE substr(event_date, 1, 10) < ? AND status IS NULL`)
+      .run(today).changes;
+  }
+
+  res.json({ insertedIds, markedDone });
 });
 
 app.post("/kitchen/catering/add", requireAuth, requireRole("kitchen"), (req, res) => {

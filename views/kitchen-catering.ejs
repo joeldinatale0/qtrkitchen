@@ -55,13 +55,25 @@
             <p class="muted" style="margin: 0;">Added manually <%= new Date(o.createdAt).toLocaleString("en-AU", { timeZone: "Australia/Melbourne", dateStyle: "medium", timeStyle: "short" }) %></p>
           <% } %>
         </div>
-        <% if (o.source === 'square') { %>
-          <span class="btn btn-small" style="pointer-events: none; <%= o.state === 'COMPLETED' ? 'background: var(--qtr-baby-blue, #C6D7E8); color: #1A1A18;' : 'background: #f0d8a8; color: #1A1A18;' %>">
-            <%= o.state === 'COMPLETED' ? 'Paid' : 'Awaiting payment' %>
-          </span>
-        <% } else { %>
-          <span class="btn btn-small" style="pointer-events: none; background: #e0dcd3; color: #1A1A18;">Manually added</span>
-        <% } %>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <% if (o.source === 'square') { %>
+            <span class="btn btn-small" style="pointer-events: none; <%= o.state === 'COMPLETED' ? 'background: var(--qtr-baby-blue, #C6D7E8); color: #1A1A18;' : 'background: #f0d8a8; color: #1A1A18;' %>">
+              <%= o.state === 'COMPLETED' ? 'Paid' : 'Awaiting payment' %>
+            </span>
+          <% } else { %>
+            <span class="btn btn-small" style="pointer-events: none; background: #e0dcd3; color: #1A1A18;">Manually added</span>
+          <% } %>
+          <% if (o.status) { %>
+            <span class="btn btn-small" style="pointer-events: none; <%= o.status === 'done' ? 'background: #e0dcd3; color: #1A1A18;' : o.status === 'confirmed' ? 'background: var(--qtr-baby-blue, #C6D7E8); color: #1A1A18;' : o.status === 'quoted' ? 'background: #f0d8a8; color: #1A1A18;' : 'background: #f0d8a8; color: #1A1A18;' %>">
+              <%= o.status.charAt(0).toUpperCase() + o.status.slice(1) %>
+            </span>
+          <% } %>
+          <% if (o.paymentStatus) { %>
+            <span class="btn btn-small" style="pointer-events: none; <%= o.paymentStatus === 'paid' ? 'background: var(--qtr-baby-blue, #C6D7E8); color: #1A1A18;' : 'background: #f0d8a8; color: #1A1A18;' %>">
+              <%= o.paymentStatus === 'paid' ? 'Paid' : 'Unpaid' %>
+            </span>
+          <% } %>
+        </div>
       </div>
 
       <div style="margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 20px;">
@@ -70,6 +82,7 @@
         <p class="muted" style="margin: 0;"><%= o.email || "" %></p>
         <% if (o.fulfillment) { %><p class="muted" style="margin: 0;">Fulfillment: <%= o.fulfillment %></p><% } %>
         <% if (o.address) { %><p class="muted" style="margin: 0;">Address: <%= o.address %></p><% } %>
+        <% if (o.groupRef) { %><p class="muted" style="margin: 0;">Linked order group: <%= o.groupRef %></p><% } %>
       </div>
 
       <div style="margin-top: 12px;">
@@ -79,6 +92,12 @@
             <span><%= li.amount ? "$" + li.amount.toFixed(2) : "" %></span>
           </div>
         <% }) %>
+        <% if (o.surcharge !== null && o.surcharge !== undefined) { %>
+          <div style="display: flex; justify-content: space-between; font-size: 14px; padding: 2px 0;">
+            <span>Surcharge</span>
+            <span>$<%= o.surcharge.toFixed(2) %></span>
+          </div>
+        <% } %>
         <div style="display: flex; justify-content: space-between; font-weight: 600; border-top: 1px solid #e0dcd3; margin-top: 6px; padding-top: 6px;">
           <span>Total</span>
           <span><%= (o.total !== null && o.total !== undefined) ? "$" + o.total.toFixed(2) : "not provided" %></span>

@@ -1785,6 +1785,10 @@ async function buildCateringSearchPart(db, parse) {
     notes: row.notes || "",
     total: row.total_cents !== null ? row.total_cents / 100 : null,
     lineItems: JSON.parse(row.items_json),
+    status: row.status || null,
+    paymentStatus: row.payment_status || null,
+    surcharge: row.surcharge_cents !== null && row.surcharge_cents !== undefined ? row.surcharge_cents / 100 : null,
+    groupRef: row.group_ref || null,
   }));
 
   let squareOrders = [];
@@ -1811,6 +1815,10 @@ async function buildCateringSearchPart(db, parse) {
           notes: o.notes,
           total: o.total,
           lineItems: o.lineItems,
+          status: null, // Square checkout orders don't carry this app's quote/payment tracking
+          paymentStatus: o.state === "COMPLETED" ? "paid" : null,
+          surcharge: null,
+          groupRef: null,
         });
       }
     }
@@ -1840,11 +1848,18 @@ function formatCateringPart(catering) {
   const itemTotals = {};
   for (const o of catering.orders) {
     const who = o.customer ? o.customer : "(no name given)";
-    lines.push(`${o.eventDate} — ${who}${o.fulfillment ? ` — ${o.fulfillment}` : ""}${o.address ? ` — ${o.address}` : ""} [${o.source}]`);
+    const tags = [o.status, o.paymentStatus].filter(Boolean);
+    lines.push(
+      `${o.eventDate} — ${who}${o.fulfillment ? ` — ${o.fulfillment}` : ""}${o.address ? ` — ${o.address}` : ""} [${o.source}]${
+        tags.length ? ` (${tags.join(", ")})` : ""
+      }`
+    );
+    if (o.groupRef) lines.push(`    Linked order group: ${o.groupRef}`);
     for (const li of o.lineItems) {
       lines.push(`    ${li.qty} x ${li.name}${li.amount ? ` — ${money(li.amount)}` : ""}`);
       itemTotals[li.name] = (itemTotals[li.name] || 0) + (Number(li.qty) || 0);
     }
+    if (o.surcharge !== null && o.surcharge !== undefined) lines.push(`    Surcharge: ${money(o.surcharge)}`);
     if (o.total !== null && o.total !== undefined) lines.push(`    Order total: ${money(o.total)}`);
     if (o.notes) lines.push(`    Notes: ${o.notes}`);
     lines.push(``);
