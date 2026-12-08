@@ -2797,45 +2797,18 @@ app.get("/kitchen/admin/debug-catering-by-event-date", requireAuth, requireRole(
   res.json({ manualOrders, squareOrders, squareError });
 });
 
-// TEMP: generic bulk-load endpoint for manually entering a batch of catering
-// orders via request body (so real customer details are never hardcoded
-// into source/git history) + marking pre-existing rows done. Remove after
-// use and verifying via search_catering.
-app.post("/kitchen/admin/debug-bulk-load-catering", requireAuth, requireRole("kitchen"), express.json({ limit: "2mb" }), (req, res) => {
-  const insert = db.prepare(
-    `INSERT INTO catering_orders_manual
-       (customer_name, phone, email, event_date, fulfillment, address, notes, items_json, total_cents, status, payment_status, surcharge_cents, group_ref)
-     VALUES (@customer_name, @phone, @email, @event_date, @fulfillment, @address, @notes, @items_json, @total_cents, @status, @payment_status, @surcharge_cents, @group_ref)`
-  );
+// TEMP: generic field-update endpoint for a single manual catering row, by
+// id, via request body (not hardcoded, so no customer details land in
+// source/git history). Remove after use.
+app.post("/kitchen/admin/debug-update-catering-row", requireAuth, requireRole("kitchen"), express.json({ limit: "1mb" }), (req, res) => {
+  const { id, fields } = req.body;
+  const allowed = ["customer_name", "phone", "email", "event_date", "fulfillment", "address", "notes", "total_cents", "status", "payment_status", "surcharge_cents", "group_ref"];
+  const setCols = Object.keys(fields || {}).filter((k) => allowed.includes(k));
+  if (!id || !setCols.length) return res.status(400).json({ error: "id and at least one allowed field required" });
 
-  const rows = Array.isArray(req.body.orders) ? req.body.orders : [];
-  const insertedIds = rows.map((r) =>
-    insert.run({
-      customer_name: r.customer_name || "",
-      phone: r.phone || "",
-      email: r.email || "",
-      event_date: r.event_date || "",
-      fulfillment: r.fulfillment || "",
-      address: r.address || "",
-      notes: r.notes || "",
-      items_json: JSON.stringify(r.items || []),
-      total_cents: r.total_cents ?? null,
-      status: r.status || null,
-      payment_status: r.payment_status || null,
-      surcharge_cents: r.surcharge_cents ?? null,
-      group_ref: r.group_ref || null,
-    }).lastInsertRowid
-  );
-
-  let markedDone = 0;
-  if (req.body.markPastDone) {
-    const today = melbourneDateString();
-    markedDone = db
-      .prepare(`UPDATE catering_orders_manual SET status = 'done' WHERE substr(event_date, 1, 10) < ? AND status IS NULL`)
-      .run(today).changes;
-  }
-
-  res.json({ insertedIds, markedDone });
+  const setClause = setCols.map((k) => `${k} = @${k}`).join(", ");
+  const result = db.prepare(`UPDATE catering_orders_manual SET ${setClause} WHERE id = @id`).run({ id, ...fields });
+  res.json({ changes: result.changes });
 });
 
 app.post("/kitchen/catering/add", requireAuth, requireRole("kitchen"), (req, res) => {
