@@ -2801,7 +2801,7 @@ app.get("/kitchen/admin/debug-catering-by-event-date", requireAuth, requireRole(
 // orders via request body (so real customer details are never hardcoded
 // into source/git history) + marking pre-existing rows done. Remove after
 // use and verifying via search_catering.
-app.post("/kitchen/admin/debug-bulk-load-catering", requireAuth, requireRole("kitchen"), (req, res) => {
+app.post("/kitchen/admin/debug-bulk-load-catering", requireAuth, requireRole("kitchen"), express.json({ limit: "2mb" }), (req, res) => {
   const insert = db.prepare(
     `INSERT INTO catering_orders_manual
        (customer_name, phone, email, event_date, fulfillment, address, notes, items_json, total_cents, status, payment_status, surcharge_cents, group_ref)
