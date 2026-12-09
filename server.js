@@ -2248,6 +2248,25 @@ app.post("/kitchen/admin/salaried-staff/:tandaUserId/delete", requireAuth, requi
   res.redirect("/kitchen/admin/salaried-staff?saved=1");
 });
 
+// TEMP: read-only probe — does Quarter Two's Square account have a second
+// "By Nights" location alongside its main one? Needed to plan the Fri/Sat
+// night-sheet rebuild correctly rather than guessing. Remove after use.
+app.get("/kitchen/admin/debug-quartertwo-locations", requireAuth, requireRole("kitchen"), async (req, res) => {
+  try {
+    const r = await fetch("https://connect.squareup.com/v2/locations", {
+      headers: {
+        "Square-Version": "2025-01-23",
+        Authorization: `Bearer ${process.env.SQUARE_ACCESS_TOKEN_QUARTERTWO}`,
+        "Content-Type": "application/json",
+      },
+    });
+    const data = await r.json();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Base hourly pay rate per staff member, pulled from Tanda and refreshed
 // weekly (see refreshPayRates/runPayRateRefreshIfDue in snapshot-jobs.js).
 // Admin-only — never linked from or rendered on any shop/staff-facing page.
