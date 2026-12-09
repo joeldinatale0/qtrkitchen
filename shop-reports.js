@@ -359,6 +359,53 @@ function classifyPaymentType(order) {
   return [...new Set(labels)].join(" + ");
 }
 
+// ---- EOD Cash Sheet: live Square CASH pull -----------------------------
+// Keyed by the ORDERING-side shop slug (eod_cash_sheets.shop_slug —
+// essendon/highpoint/mooneeponds), since that's what the staff-facing
+// /eod-cash route already has from the logged-in account, unlike
+// SHOP_INTEGRATIONS above which is keyed by the reporting slug
+// (quartertwo). Quarter Two trades out of two separate Square locations
+// under the one account — "Quarter Two Cafe" (all day) and "Quarter Two By
+// Nights" (Fri/Sat evenings only, confirmed live: business hours Fri/Sat
+// 17:00-22:00) — both are checked so no Friday/Saturday night cash payment
+// is missed.
+const EOD_CASH_SQUARE_CONFIG = {
+  essendon: { tokenEnvVar: "SQUARE_ACCESS_TOKEN", locationIds: ["LJWTC3VTB52T3"] },
+  highpoint: { tokenEnvVar: "SQUARE_ACCESS_TOKEN_HIGHPOINT", locationIds: ["LWGVFS5B0JWS2"] },
+  mooneeponds: { tokenEnvVar: "SQUARE_ACCESS_TOKEN_QUARTERTWO", locationIds: ["L9SVGVFZHVEDA", "LM4EQ1Y4M3R8V"] },
+};
+
+// Every CASH tender for a shop's Melbourne calendar day, each with its own
+// amount and timestamp. Returned unsummed so the caller can bucket by time
+// (Quarter Two's Fri/Sat day/night split) from one fetch instead of two.
+// Tenders are read directly off each order (not classifyPaymentType's
+// order-level label) because a single order can be split-tender — part
+// cash, part card — and only the CASH portion belongs in a cash
+// reconciliation.
+async function fetchSquareCashTendersForDay(shopSlug, reportDate) {
+  const config = EOD_CASH_SQUARE_CONFIG[shopSlug];
+  if (!config) return [];
+  const { startUtc, endUtc } = melbourneDayRangeUtc(reportDate);
+  const tenders = [];
+  for (const locationId of config.locationIds) {
+    const orders = await fetchSquareOrders(config.tokenEnvVar, locationId, startUtc, endUtc, ["COMPLETED"]);
+    for (const order of orders) {
+      for (const t of order.tenders || []) {
+        if (t.type !== "CASH") continue;
+        tenders.push({
+          amountCents: t.amount_money?.amount || 0,
+          createdAt: new Date(t.created_at || order.created_at),
+        });
+      }
+    }
+  }
+  return tenders;
+}
+
+function sumCashTendersInWindow(tenders, startUtc, endUtc) {
+  return tenders.filter((t) => t.createdAt >= startUtc && t.createdAt < endUtc).reduce((sum, t) => sum + t.amountCents, 0);
+}
+
 async function fetchTandaDepartmentIds(tandaLocationId) {
   const res = await fetch(`${TANDA_API_BASE}/departments`, { headers: tandaHeaders() });
   if (!res.ok) throw new Error(`Tanda departments failed: ${res.status} ${await res.text()}`);
@@ -1495,13 +1542,13 @@ function formatLabourPart(labour) {
 // so there is no second Claude call here — the generic focus_metric/rank
 // fields from parseNaturalQuery are enough.
 const CASH_METRICS = {
-  discrepancy: { label: "Discrepancy", col: "discrepancy_cents" },
-  till_amount: { label: "Till amount", col: "till_amount_cents" },
-  cash_sales: { label: "Cash sales", col: "cash_sales_cents" },
-  eftpos_sales: { label: "EFTPOS sales", col: "eftpos_sales_cents" },
-  uber_sales: { label: "Uber sales", col: "uber_sales_cents" },
-  cash_amount: { label: "Cash counted", col: "cash_amount_cents" },
+  discrepancy: { label: "Hub discrepancy", col: "hub_discrepancy_cents" },
+  staff_discrepancy: { label: "Staff discrepancy", col: "staff_discrepancy_cents" },
+  till_amount: { label: "Drawer total", col: "till_amount_cents" },
+  cash_sales: { label: "Square cash sales", col: "cash_sales_cents" },
+  cash_amount: { label: "Cash to bank", col: "cash_amount_cents" },
   float: { label: "Float", col: "float_cents" },
+  melt_club_uber: { label: "Melt Club Uber", col: "melt_club_uber_cents" },
 };
 
 const REPORT_METRICS = {
@@ -1537,25 +1584,36 @@ function formatCashPart(cash) {
   let rows = cash.rows.map((r) => ({ ...r, shopName: (SHOP_INTEGRATIONS[r.shop_slug] || {}).displayName || r.shop_slug }));
   if (cash.rank && cash.focusMetric) {
     const col = CASH_METRICS[cash.focusMetric].col;
-    rows.sort((a, b) => (cash.rankOrder === "asc" ? a[col] - b[col] : b[col] - a[col]));
+    rows.sort((a, b) => (cash.rankOrder === "asc" ? (a[col] || 0) - (b[col] || 0) : (b[col] || 0) - (a[col] || 0)));
   }
 
   rows.forEach((r, i) => {
     const rank = cash.rank && cash.focusMetric ? `${i + 1}. ` : ``;
-    lines.push(`${rank}${r.shopName} — ${r.report_date}`);
+    const sheetLabel = r.sheet_type === "night" ? " (night)" : "";
+    lines.push(`${rank}${r.shopName} — ${r.report_date}${sheetLabel}`);
     if (cash.focusMetric) {
-      lines.push(`    ${CASH_METRICS[cash.focusMetric].label}: ${money(r[CASH_METRICS[cash.focusMetric].col] / 100)}`);
+      const val = r[CASH_METRICS[cash.focusMetric].col];
+      lines.push(`    ${CASH_METRICS[cash.focusMetric].label}: ${val === null || val === undefined ? "—" : money(val / 100)}`);
     } else {
+      lines.push(`    Staff: ${r.submitted_by || "unknown"}`);
       lines.push(
-        `    Till: ${money(r.till_amount_cents / 100)}  EFTPOS: ${money(r.eftpos_sales_cents / 100)}  Uber: ${money(r.uber_sales_cents / 100)}  Cash sales: ${money(r.cash_sales_cents / 100)}`
+        `    Drawer total: ${money(r.till_amount_cents / 100)}  Float: ${money(r.float_cents / 100)}  Square cash sales: ${money(r.cash_sales_cents / 100)}  Cash to bank: ${money(r.cash_amount_cents / 100)}`
       );
-      lines.push(
-        `    Float: ${money(r.float_cents / 100)}  Cash counted: ${money(r.cash_amount_cents / 100)}  Discrepancy: ${money(r.discrepancy_cents / 100)}`
-      );
+      const staffDisc = r.staff_discrepancy_cents !== null ? money(r.staff_discrepancy_cents / 100) : "—";
+      const hubDisc = r.hub_discrepancy_cents !== null ? money(r.hub_discrepancy_cents / 100) : money(r.discrepancy_cents / 100);
+      lines.push(`    Staff discrepancy: ${staffDisc}  Hub discrepancy: ${hubDisc}`);
+      const flags = [];
+      if (r.maths_mismatch) flags.push("maths mismatch");
+      if (r.flag_over_threshold) flags.push("over threshold");
+      if (flags.length) lines.push(`    Flags: ${flags.join(", ")}`);
+      if (r.melt_club_uber_cents !== null && r.melt_club_uber_cents !== undefined) {
+        lines.push(`    Melt Club Uber: ${money(r.melt_club_uber_cents / 100)}`);
+      }
+      if (r.note) lines.push(`    Note: ${r.note}`);
     }
   });
 
-  const totalDiscrepancy = cash.rows.reduce((s, r) => s + r.discrepancy_cents, 0) / 100;
+  const totalDiscrepancy = cash.rows.reduce((s, r) => s + (r.hub_discrepancy_cents !== null ? r.hub_discrepancy_cents : r.discrepancy_cents), 0) / 100;
   lines.push(``, `Total discrepancy across these sheets: ${money(totalDiscrepancy)}`);
   return lines.join("\n");
 }
@@ -2090,6 +2148,9 @@ module.exports = {
   formatLabourPart,
   buildCashSearchPart,
   formatCashPart,
+  EOD_CASH_SQUARE_CONFIG,
+  fetchSquareCashTendersForDay,
+  sumCashTendersInWindow,
   buildReportSearchPart,
   formatReportPart,
   buildInvoiceSearchPart,

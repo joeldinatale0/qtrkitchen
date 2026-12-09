@@ -1831,13 +1831,13 @@ function getServer() {
     "search_eod_cash",
     {
       description:
-        "Search daily EOD cash reconciliation sheets: till amount, EFTPOS/Uber/cash sales, float, cash counted, discrepancy. Filterable by shop/date range/focus metric. Read-only.",
+        "Search daily EOD cash reconciliation sheets: sheet type (day/night, Quarter Two Fri/Sat only), staff, drawer total, float, Square cash sales, cash to bank, staff vs hub discrepancy, maths-mismatch/over-threshold flags, Melt Club Uber total, note. Filterable by shop/date range/focus metric. Read-only.",
       inputSchema: {
         shops: shopsField,
         start: startField,
         end: endField,
         focusMetric: z
-          .enum(["discrepancy", "till_amount", "cash_sales", "eftpos_sales", "uber_sales", "cash_amount", "float"])
+          .enum(["discrepancy", "staff_discrepancy", "till_amount", "cash_sales", "cash_amount", "float", "melt_club_uber"])
           .optional()
           .describe("Return just this one figure per sheet instead of the full breakdown"),
       },

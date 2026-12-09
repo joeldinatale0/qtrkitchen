@@ -196,6 +196,14 @@ db.exec(`
     float_cents INTEGER NOT NULL
   );
 
+  -- Single tunable settings, kept here instead of one column each so a new
+  -- one doesn't need its own migration. Key/value only — nothing else reads
+  -- or writes this table on a schedule.
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
   -- One EOD cash reconciliation per shop per day. cash_amount_cents and
   -- discrepancy_cents are computed at submit time (not re-derived later),
   -- so a sheet still reads correctly even if the shop's float setting
@@ -633,6 +641,82 @@ ensureColumn("eod_cash_sheets", "nights_cash_cents", "INTEGER");
 // consistency with every other shop's single Uber column.
 ensureColumn("eod_cash_sheets", "quartertwo_uber_cents", "INTEGER");
 ensureColumn("eod_cash_sheets", "melt_club_uber_cents", "INTEGER");
+// From the EOD cash rebuild onward: cash_sales_cents is pulled live from
+// Square (not typed by staff), cash_amount_cents ("cash to bank") and
+// discrepancy_cents are hub-computed rather than staff-typed. These columns
+// capture what's new in that flow — staff's own calculated figure, the
+// hub's own figure, whether they disagree, whether the hub figure is past
+// the configurable threshold, and the staff note. All null on every row
+// from before the rebuild, which never had this distinction.
+ensureColumn("eod_cash_sheets", "staff_discrepancy_cents", "INTEGER");
+ensureColumn("eod_cash_sheets", "hub_discrepancy_cents", "INTEGER");
+ensureColumn("eod_cash_sheets", "maths_mismatch", "INTEGER");
+ensureColumn("eod_cash_sheets", "flag_over_threshold", "INTEGER");
+ensureColumn("eod_cash_sheets", "note", "TEXT");
+
+// eod_cash_sheets predates the day/night sheet split — its UNIQUE constraint
+// was (shop_slug, report_date), which can't hold a separate night sheet for
+// the same shop/date. SQLite can't alter a table's UNIQUE constraint in
+// place, so this rebuilds the table under the correct constraint, carrying
+// every existing row over untouched (as sheet_type='day', since the old
+// system never had a night sheet concept) — no history is lost or changed.
+// Guarded so it only ever runs once, on whichever boot first sees the old
+// shape.
+{
+  const hasSheetType = db
+    .prepare("PRAGMA table_info(eod_cash_sheets)")
+    .all()
+    .some((c) => c.name === "sheet_type");
+  if (!hasSheetType) {
+    db.exec(`
+      CREATE TABLE eod_cash_sheets_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shop_slug TEXT NOT NULL,
+        report_date TEXT NOT NULL,
+        sheet_type TEXT NOT NULL DEFAULT 'day' CHECK (sheet_type IN ('day', 'night')),
+        till_amount_cents INTEGER NOT NULL,
+        eftpos_sales_cents INTEGER,
+        uber_sales_cents INTEGER,
+        cash_sales_cents INTEGER NOT NULL,
+        float_cents INTEGER NOT NULL,
+        cash_amount_cents INTEGER NOT NULL,
+        discrepancy_cents INTEGER NOT NULL,
+        nights_eftpos_cents INTEGER,
+        nights_cash_cents INTEGER,
+        quartertwo_uber_cents INTEGER,
+        melt_club_uber_cents INTEGER,
+        staff_discrepancy_cents INTEGER,
+        hub_discrepancy_cents INTEGER,
+        maths_mismatch INTEGER,
+        flag_over_threshold INTEGER,
+        note TEXT,
+        submitted_by TEXT,
+        submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(shop_slug, report_date, sheet_type)
+      );
+      INSERT INTO eod_cash_sheets_new (
+        id, shop_slug, report_date, sheet_type, till_amount_cents, eftpos_sales_cents,
+        uber_sales_cents, cash_sales_cents, float_cents, cash_amount_cents, discrepancy_cents,
+        nights_eftpos_cents, nights_cash_cents, quartertwo_uber_cents, melt_club_uber_cents,
+        staff_discrepancy_cents, hub_discrepancy_cents, maths_mismatch, flag_over_threshold, note,
+        submitted_by, submitted_at
+      )
+      SELECT
+        id, shop_slug, report_date, 'day', till_amount_cents, eftpos_sales_cents,
+        uber_sales_cents, cash_sales_cents, float_cents, cash_amount_cents, discrepancy_cents,
+        nights_eftpos_cents, nights_cash_cents, quartertwo_uber_cents, melt_club_uber_cents,
+        staff_discrepancy_cents, hub_discrepancy_cents, maths_mismatch, flag_over_threshold, note,
+        submitted_by, submitted_at
+      FROM eod_cash_sheets;
+      DROP TABLE eod_cash_sheets;
+      ALTER TABLE eod_cash_sheets_new RENAME TO eod_cash_sheets;
+    `);
+  }
+}
+
+// Default discrepancy flag threshold — editable later from the EOD Cash
+// admin page without a code change.
+db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('eod_cash_discrepancy_threshold_cents', '2000')").run();
 // Uber Eats orders placed through a shop's own Square account (confirmed
 // live: Square tags these orders with source.name = "Uber Eats", distinct
 // from every other order which has no source field at all) — already

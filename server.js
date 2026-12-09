@@ -25,6 +25,9 @@ const {
   fetchTandaUsers,
   UBER_EATS_TRACKING_START_DATE,
   UBER_ESTIMATED_TAKE_RATE,
+  fetchSquareCashTendersForDay,
+  sumCashTendersInWindow,
+  melbourneDayRangeUtc,
 } = require("./shop-reports");
 const { createMcpRouter } = require("./mcp-server");
 const {
@@ -503,30 +506,33 @@ async function sendCookieBakeListIfDue() {
 // resubmits) its cash sheet for a date, not on a delayed daily schedule.
 function buildEodCashReportEmail(shopName, reportDate, sheet, isUpdate, submittedBy) {
   const money = (cents) => `$${(cents / 100).toFixed(2)}`;
+  const label = sheet.sheet_type === "night" ? " (Night)" : "";
   const lines = [
-    `EOD Cash Report — ${shopName} — ${reportDate}`,
+    `EOD Cash Report — ${shopName}${label} — ${reportDate}`,
     `Submitted by: ${submittedBy || "unknown"}`,
     ``,
-    `  Till Amount:  ${money(sheet.till_amount_cents)}`,
-    `  EFTPOS:       ${money(sheet.eftpos_sales_cents)}`,
-    `  Uber:         ${money(sheet.uber_sales_cents)}`,
-    `  Cash Sales:   ${money(sheet.cash_sales_cents)}`,
-    `  Cash Amount:  ${money(sheet.cash_amount_cents)}`,
-    `  Discrepancy:  ${money(sheet.discrepancy_cents)}`,
+    `  Drawer Total:      ${money(sheet.till_amount_cents)}`,
+    `  Float:             ${money(sheet.float_cents)}`,
+    `  Square Cash Sales: ${money(sheet.cash_sales_cents)}`,
+    `  Cash to Bank:      ${money(sheet.cash_amount_cents)}`,
+    ``,
+    `  Staff Discrepancy: ${money(sheet.staff_discrepancy_cents)}`,
+    `  Hub Discrepancy:   ${money(sheet.hub_discrepancy_cents)}`,
   ];
-  if (sheet.nights_eftpos_cents !== null && sheet.nights_eftpos_cents !== undefined) {
-    lines.push(``, `  Nights EFTPOS: ${money(sheet.nights_eftpos_cents)}`, `  Nights Cash:   ${money(sheet.nights_cash_cents)}`);
+  const flags = [];
+  if (sheet.maths_mismatch) flags.push("MATHS MISMATCH — staff and hub discrepancy don't agree");
+  if (sheet.flag_over_threshold) flags.push("OVER THRESHOLD — hub discrepancy flagged");
+  if (flags.length) lines.push(``, ...flags.map((f) => `  ⚠ ${f}`));
+  if (sheet.note) lines.push(``, `  Note: ${sheet.note}`);
+  if (sheet.melt_club_uber_cents !== null && sheet.melt_club_uber_cents !== undefined) {
+    lines.push(``, `  Melt Club Uber Sales: ${money(sheet.melt_club_uber_cents)}`);
   }
-  if (sheet.quartertwo_uber_cents !== null && sheet.quartertwo_uber_cents !== undefined) {
-    lines.push(
-      ``,
-      `  Quarter Two Uber Sales: ${money(sheet.quartertwo_uber_cents)}`,
-      `  Melt Club Uber Sales:   ${money(sheet.melt_club_uber_cents)}`
-    );
+  if (sheet.missingDaySheet) {
+    lines.push(``, `  ⚠ No day sheet was submitted for this date — night figures above don't include a day-crew handover.`);
   }
 
   return {
-    subject: `${isUpdate ? "UPDATED " : ""}EOD Cash Report — ${shopName} — ${reportDate}`,
+    subject: `${isUpdate ? "UPDATED " : ""}EOD Cash Report — ${shopName}${label} — ${reportDate}`,
     text: lines.join("\n"),
   };
 }
@@ -621,18 +627,40 @@ function isFriOrSat(isoDate) {
   return day === 5 || day === 6;
 }
 
-// Quarter Two (slug "mooneeponds") trades at night on top of its normal
-// day trade on Friday/Saturday, so its EOD cash sheet needs a second
-// EFTPOS/cash figure for the night shift on those two days only.
-function showsNightsFields(shopSlug, reportDate) {
-  return shopSlug === "mooneeponds" && isFriOrSat(reportDate);
-}
-
-// Quarter Two tracks Uber Eats sales split by storefront (its own venue
-// account vs the "Melt Club" delivery-only brand) instead of one generic
-// Uber Sales figure — every day, not just Fri/Sat.
+// Quarter Two tracks a "Melt Club Uber total" (that delivery-only brand's
+// own Uber Eats account, not connected to Square) on both its day and
+// night sheets — every day, not just Fri/Sat.
 function showsSplitUberFields(shopSlug) {
   return shopSlug === "mooneeponds";
+}
+
+// Quarter Two (slug "mooneeponds") runs dinner service Fri/Sat nights on
+// the same till drawer as the day, so those two days get a separate night
+// sheet. Which one staff see is auto-selected: for today, by the current
+// Melbourne time (the hub switches to the night sheet at 17:00 and back to
+// day at midnight); for any other date, by what's already been submitted
+// — if the day sheet exists but the night one doesn't, carry on with
+// night, otherwise default to day. Every other shop, and every non-Fri/Sat
+// date, only ever has a day sheet.
+function quarterTwoSheetType(shopSlug, reportDate) {
+  if (shopSlug !== "mooneeponds" || !isFriOrSat(reportDate)) return "day";
+  if (reportDate === melbourneDateString()) {
+    return melbourneHour() >= 17 ? "night" : "day";
+  }
+  const hasDay = db
+    .prepare("SELECT 1 FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = 'day'")
+    .get(shopSlug, reportDate);
+  const hasNight = db
+    .prepare("SELECT 1 FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = 'night'")
+    .get(shopSlug, reportDate);
+  return hasDay && !hasNight ? "night" : "day";
+}
+
+// Editable later from the EOD Cash admin page (app_settings), without a
+// code change — defaults to $20 if the setting row is somehow missing.
+function getEodCashThresholdCents() {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'eod_cash_discrepancy_threshold_cents'").get();
+  return row ? Number(row.value) : 2000;
 }
 
 function effectivePar(parRow, isoDate) {
@@ -805,18 +833,26 @@ app.get("/order/select-date", requireAuth, requireRole("shop"), (req, res) => {
 app.get("/eod-cash", requireAuth, requireRole("shop"), (req, res) => {
   const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || "") ? req.query.date : melbourneDateString();
   const shopSlug = req.session.user.slug;
+  const sheetType = quarterTwoSheetType(shopSlug, reportDate);
 
   const existing = db
-    .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ?")
-    .get(shopSlug, reportDate);
+    .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = ?")
+    .get(shopSlug, reportDate, sheetType);
   const floatSetting = db.prepare("SELECT float_cents FROM shop_float_settings WHERE shop_slug = ?").get(shopSlug);
   const floatCents = floatSetting ? floatSetting.float_cents : 50000;
 
   const recent = db
-    .prepare(
-      "SELECT * FROM eod_cash_sheets WHERE shop_slug = ? ORDER BY report_date DESC LIMIT 14"
-    )
+    .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? ORDER BY report_date DESC, sheet_type ASC LIMIT 14")
     .all(shopSlug);
+
+  // Night crew should never need to contact the day crew — show what they
+  // submitted automatically, and warn if it's missing.
+  let daySheet = null;
+  if (sheetType === "night") {
+    daySheet = db
+      .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = 'day'")
+      .get(shopSlug, reportDate);
+  }
 
   res.render("eod-cash", {
     reportDate,
@@ -825,106 +861,153 @@ app.get("/eod-cash", requireAuth, requireRole("shop"), (req, res) => {
     existing,
     recent,
     saved: req.query.saved === "1",
-    showNights: showsNightsFields(shopSlug, reportDate),
+    error: req.query.error || null,
+    sheetType,
+    daySheet,
+    missingDaySheet: sheetType === "night" && !daySheet,
     showSplitUber: showsSplitUberFields(shopSlug),
+    thresholdCents: getEodCashThresholdCents(),
   });
 });
 
-app.post("/eod-cash", requireAuth, requireRole("shop"), (req, res) => {
-  const shopSlug = req.session.user.slug;
-  const reportDate = req.body.report_date;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(reportDate || "")) return res.redirect("/eod-cash");
+// Shared by the real staff-facing route below and nothing else in normal
+// operation — pulled out on its own so the exact same logic (float lookup,
+// live Square cash pull, hub discrepancy/flag calculation, email) runs
+// however it's invoked. Returns { error } if the note-required check
+// fails, otherwise { sheet, isUpdate }.
+async function submitEodCashSheet(shopSlug, reportDate, sheetType, fields, submittedBy, shopName) {
+  const tillAmountCents = fields.tillAmountCents;
+  const staffDiscrepancyCents = fields.staffDiscrepancyCents;
+  const note = fields.note || null;
+  const thresholdCents = getEodCashThresholdCents();
 
-  const toCents = (v) => Math.round((Number(v) || 0) * 100);
-  const tillAmountCents = toCents(req.body.till_amount);
-  const eftposSalesCents = toCents(req.body.eftpos_sales);
-  const cashSalesCents = toCents(req.body.cash_sales);
-  // Cash Amount is entered directly by the team for now rather than
-  // auto-calculated from till amount minus float — that is planned for
-  // later, not yet turned on.
-  const cashAmountCents = toCents(req.body.cash_amount);
-  const nightsApply = showsNightsFields(shopSlug, reportDate);
-  const nightsEftposCents = nightsApply ? toCents(req.body.nights_eftpos) : null;
-  const nightsCashCents = nightsApply ? toCents(req.body.nights_cash) : null;
+  if (Math.abs(staffDiscrepancyCents) > thresholdCents && !note) {
+    return { error: "A note is required — your discrepancy is more than the threshold." };
+  }
 
-  // Quarter Two enters Uber sales split by storefront (its own venue vs
-  // the Melt Club delivery-only brand) instead of one generic figure —
-  // uber_sales_cents still stores their sum so every other shop's single
-  // "Uber" column stays meaningful.
-  const splitUberApplies = showsSplitUberFields(shopSlug);
-  const quarterTwoUberCents = splitUberApplies ? toCents(req.body.quartertwo_uber) : null;
-  const meltClubUberCents = splitUberApplies ? toCents(req.body.melt_club_uber) : null;
-  const uberSalesCents = splitUberApplies
-    ? (quarterTwoUberCents || 0) + (meltClubUberCents || 0)
-    : toCents(req.body.uber_sales);
+  const meltClubUberCents = showsSplitUberFields(shopSlug) ? fields.meltClubUberCents : null;
 
   const floatSetting = db.prepare("SELECT float_cents FROM shop_float_settings WHERE shop_slug = ?").get(shopSlug);
   const floatCents = floatSetting ? floatSetting.float_cents : 50000;
 
-  const discrepancyCents = cashAmountCents - cashSalesCents;
+  // Live Square cash pull, split by time of day for Quarter Two's Fri/Sat
+  // day/night boundary (17:00 Melbourne time) so a cash tender taken
+  // during the day's trade never lands in the night sheet's total, or
+  // vice versa.
+  let squareCashSalesCents = 0;
+  try {
+    const tenders = await fetchSquareCashTendersForDay(shopSlug, reportDate);
+    if (shopSlug === "mooneeponds" && isFriOrSat(reportDate)) {
+      const { startUtc, endUtc } = melbourneDayRangeUtc(reportDate);
+      const boundaryUtc = new Date(startUtc.getTime() + 17 * 60 * 60 * 1000);
+      const windowStart = sheetType === "night" ? boundaryUtc : startUtc;
+      const windowEnd = sheetType === "night" ? endUtc : boundaryUtc;
+      squareCashSalesCents = sumCashTendersInWindow(tenders, windowStart, windowEnd);
+    } else {
+      squareCashSalesCents = tenders.reduce((s, t) => s + t.amountCents, 0);
+    }
+  } catch (err) {
+    console.error("EOD cash: Square cash pull failed:", err.message);
+  }
+
+  const cashToBankCents = tillAmountCents - floatCents;
+  const hubDiscrepancyCents = tillAmountCents - floatCents - squareCashSalesCents;
+  const mathsMismatch = staffDiscrepancyCents !== hubDiscrepancyCents ? 1 : 0;
+  const flagOverThreshold = Math.abs(hubDiscrepancyCents) > thresholdCents ? 1 : 0;
 
   const isUpdate = Boolean(
-    db.prepare("SELECT 1 FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ?").get(shopSlug, reportDate)
+    db
+      .prepare("SELECT 1 FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = ?")
+      .get(shopSlug, reportDate, sheetType)
   );
 
   db.prepare(
     `INSERT INTO eod_cash_sheets
-       (shop_slug, report_date, till_amount_cents, eftpos_sales_cents, uber_sales_cents, cash_sales_cents, float_cents, cash_amount_cents, discrepancy_cents, nights_eftpos_cents, nights_cash_cents, quartertwo_uber_cents, melt_club_uber_cents, submitted_by, submitted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(shop_slug, report_date) DO UPDATE SET
+       (shop_slug, report_date, sheet_type, till_amount_cents, cash_sales_cents, float_cents, cash_amount_cents, discrepancy_cents, staff_discrepancy_cents, hub_discrepancy_cents, maths_mismatch, flag_over_threshold, note, melt_club_uber_cents, submitted_by, submitted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(shop_slug, report_date, sheet_type) DO UPDATE SET
        till_amount_cents = excluded.till_amount_cents,
-       eftpos_sales_cents = excluded.eftpos_sales_cents,
-       uber_sales_cents = excluded.uber_sales_cents,
        cash_sales_cents = excluded.cash_sales_cents,
        float_cents = excluded.float_cents,
        cash_amount_cents = excluded.cash_amount_cents,
        discrepancy_cents = excluded.discrepancy_cents,
-       nights_eftpos_cents = excluded.nights_eftpos_cents,
-       nights_cash_cents = excluded.nights_cash_cents,
-       quartertwo_uber_cents = excluded.quartertwo_uber_cents,
+       staff_discrepancy_cents = excluded.staff_discrepancy_cents,
+       hub_discrepancy_cents = excluded.hub_discrepancy_cents,
+       maths_mismatch = excluded.maths_mismatch,
+       flag_over_threshold = excluded.flag_over_threshold,
+       note = excluded.note,
        melt_club_uber_cents = excluded.melt_club_uber_cents,
        submitted_by = excluded.submitted_by,
        submitted_at = CURRENT_TIMESTAMP`
   ).run(
     shopSlug,
     reportDate,
+    sheetType,
     tillAmountCents,
-    eftposSalesCents,
-    uberSalesCents,
-    cashSalesCents,
+    squareCashSalesCents,
     floatCents,
-    cashAmountCents,
-    discrepancyCents,
-    nightsEftposCents,
-    nightsCashCents,
-    quarterTwoUberCents,
+    cashToBankCents,
+    hubDiscrepancyCents,
+    staffDiscrepancyCents,
+    hubDiscrepancyCents,
+    mathsMismatch,
+    flagOverThreshold,
+    note,
     meltClubUberCents,
-    req.session.staffMember.name
+    submittedBy
   );
+
+  const sheet = {
+    sheet_type: sheetType,
+    till_amount_cents: tillAmountCents,
+    float_cents: floatCents,
+    cash_sales_cents: squareCashSalesCents,
+    cash_amount_cents: cashToBankCents,
+    staff_discrepancy_cents: staffDiscrepancyCents,
+    hub_discrepancy_cents: hubDiscrepancyCents,
+    maths_mismatch: mathsMismatch,
+    flag_over_threshold: flagOverThreshold,
+    note,
+    melt_club_uber_cents: meltClubUberCents,
+  };
 
   // Fire-and-forget: the submitting shop should not wait on email delivery.
   if (process.env.GMAIL_APP_PASSWORD) {
-    const email = buildEodCashReportEmail(
-      req.session.user.name,
-      reportDate,
-      {
-        till_amount_cents: tillAmountCents,
-        eftpos_sales_cents: eftposSalesCents,
-        uber_sales_cents: uberSalesCents,
-        cash_sales_cents: cashSalesCents,
-        cash_amount_cents: cashAmountCents,
-        discrepancy_cents: discrepancyCents,
-        nights_eftpos_cents: nightsEftposCents,
-        nights_cash_cents: nightsCashCents,
-        quartertwo_uber_cents: quarterTwoUberCents,
-        melt_club_uber_cents: meltClubUberCents,
-      },
-      isUpdate,
-      req.session.staffMember.name
-    );
+    const missingDaySheet =
+      sheetType === "night" &&
+      !db.prepare("SELECT 1 FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = 'day'").get(shopSlug, reportDate);
+    const email = buildEodCashReportEmail(shopName, reportDate, { ...sheet, missingDaySheet }, isUpdate, submittedBy);
     sendEmail({ to: DAILY_REPORT_EMAIL_TO, subject: email.subject, text: email.text }).catch((err) =>
       console.error("EOD cash report email failed:", err.message)
     );
+  }
+
+  return { sheet, isUpdate };
+}
+
+app.post("/eod-cash", requireAuth, requireRole("shop"), async (req, res) => {
+  const shopSlug = req.session.user.slug;
+  const reportDate = req.body.report_date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(reportDate || "")) return res.redirect("/eod-cash");
+  const sheetType = quarterTwoSheetType(shopSlug, reportDate);
+
+  const toCents = (v) => Math.round((Number(v) || 0) * 100);
+  const result = await submitEodCashSheet(
+    shopSlug,
+    reportDate,
+    sheetType,
+    {
+      tillAmountCents: toCents(req.body.till_amount),
+      staffDiscrepancyCents: toCents(req.body.staff_discrepancy),
+      note: (req.body.note || "").trim() || null,
+      meltClubUberCents: toCents(req.body.melt_club_uber),
+    },
+    req.session.staffMember.name,
+    req.session.user.name
+  );
+
+  if (result.error) {
+    return res.redirect(`/eod-cash?date=${reportDate}&error=${encodeURIComponent(result.error)}`);
   }
 
   res.redirect(`/eod-cash?date=${reportDate}&saved=1`);
@@ -1616,7 +1699,7 @@ app.get("/kitchen/shop/:slug/eod-cash", requireAuth, requireRole("kitchen"), (re
   if (!shop) return res.status(404).send("Shop not found");
 
   const sheets = db
-    .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? ORDER BY report_date DESC")
+    .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? ORDER BY report_date DESC, sheet_type ASC")
     .all(shop.slug);
 
   res.render("kitchen-shop-eod-cash", { shop, sheets });
@@ -2246,25 +2329,6 @@ app.post("/kitchen/admin/salaried-staff", requireAuth, requireRole("kitchen"), (
 app.post("/kitchen/admin/salaried-staff/:tandaUserId/delete", requireAuth, requireRole("kitchen"), (req, res) => {
   removeSalariedRate(db, Number(req.params.tandaUserId));
   res.redirect("/kitchen/admin/salaried-staff?saved=1");
-});
-
-// TEMP: read-only probe — does Quarter Two's Square account have a second
-// "By Nights" location alongside its main one? Needed to plan the Fri/Sat
-// night-sheet rebuild correctly rather than guessing. Remove after use.
-app.get("/kitchen/admin/debug-quartertwo-locations", requireAuth, requireRole("kitchen"), async (req, res) => {
-  try {
-    const r = await fetch("https://connect.squareup.com/v2/locations", {
-      headers: {
-        "Square-Version": "2025-01-23",
-        Authorization: `Bearer ${process.env.SQUARE_ACCESS_TOKEN_QUARTERTWO}`,
-        "Content-Type": "application/json",
-      },
-    });
-    const data = await r.json();
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
 });
 
 // Base hourly pay rate per staff member, pulled from Tanda and refreshed
@@ -2953,13 +3017,38 @@ app.post("/kitchen/reports/cookie-bake/send-test", requireAuth, requireRole("kit
 
 app.get("/kitchen/eod-cash", requireAuth, requireRole("kitchen"), (req, res) => {
   const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || "") ? req.query.date : melbourneDateString();
+  const isToday = reportDate === melbourneDateString();
+  const currentHour = melbourneHour();
 
   const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' AND slug != 'melbournecentral' ORDER BY name").all();
   const sheetsByShop = {};
+  const missing = [];
   for (const shop of shops) {
-    sheetsByShop[shop.slug] = db
-      .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ?")
+    const daySheet = db
+      .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = 'day'")
       .get(shop.slug, reportDate);
+    const nightApplies = shop.slug === "mooneeponds" && isFriOrSat(reportDate);
+    const nightSheet = nightApplies
+      ? db.prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = 'night'").get(shop.slug, reportDate)
+      : null;
+    sheetsByShop[shop.slug] = { day: daySheet, night: nightSheet, nightApplies };
+
+    // Missing-sheet flags only make sense for today, once the cutoff has
+    // actually passed (flagging a shop at 10am for "no day sheet yet" would
+    // just be noise).
+    if (isToday && currentHour >= 23 && !daySheet) missing.push(`${shop.name}: no day sheet submitted yet`);
+  }
+  // Quarter Two's night cutoff (00:30) crosses midnight into the *next*
+  // calendar date, so it's checked against today's date for yesterday's
+  // night sheet, not reportDate's own night sheet.
+  if (isToday && currentHour === 0) {
+    const yesterday = addDays(reportDate, -1);
+    if (isFriOrSat(yesterday)) {
+      const hadNight = db
+        .prepare("SELECT 1 FROM eod_cash_sheets WHERE shop_slug = 'mooneeponds' AND report_date = ? AND sheet_type = 'night'")
+        .get(yesterday);
+      if (!hadNight) missing.push(`Quarter Two: no night sheet submitted for ${yesterday} yet`);
+    }
   }
 
   const floats = db.prepare("SELECT * FROM shop_float_settings").all();
@@ -2972,6 +3061,8 @@ app.get("/kitchen/eod-cash", requireAuth, requireRole("kitchen"), (req, res) => 
     shops,
     sheetsByShop,
     floatByShop,
+    missing,
+    thresholdCents: getEodCashThresholdCents(),
   });
 });
 
@@ -2983,11 +3074,53 @@ app.post("/kitchen/eod-cash/float/:shopSlug", requireAuth, requireRole("kitchen"
   res.redirect(`/kitchen/eod-cash?date=${req.body.report_date || melbourneDateString()}`);
 });
 
+app.post("/kitchen/eod-cash/threshold", requireAuth, requireRole("kitchen"), (req, res) => {
+  const thresholdCents = Math.round((Number(req.body.threshold_amount) || 0) * 100);
+  db.prepare(
+    "INSERT INTO app_settings (key, value) VALUES ('eod_cash_discrepancy_threshold_cents', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).run(String(thresholdCents));
+  res.redirect(`/kitchen/eod-cash?date=${req.body.report_date || melbourneDateString()}`);
+});
+
+// TEMP: drives submitEodCashSheet directly, admin-only, so the rebuilt EOD
+// cash flow can be exercised with sample data without needing real shop
+// login/PIN credentials for every shop. Remove after testing.
+app.post(
+  "/kitchen/admin/debug-submit-eod-cash",
+  requireAuth,
+  requireRole("kitchen"),
+  express.json({ limit: "10kb" }),
+  async (req, res) => {
+    try {
+      const { shopSlug, reportDate, sheetType, tillAmount, staffDiscrepancy, note, meltClubUber, submittedBy } = req.body;
+      const toCents = (v) => Math.round((Number(v) || 0) * 100);
+      const result = await submitEodCashSheet(
+        shopSlug,
+        reportDate,
+        sheetType === "night" ? "night" : "day",
+        {
+          tillAmountCents: toCents(tillAmount),
+          staffDiscrepancyCents: toCents(staffDiscrepancy),
+          note: note || null,
+          meltClubUberCents: meltClubUber !== undefined ? toCents(meltClubUber) : null,
+        },
+        submittedBy || "Test",
+        shopSlug
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+);
+
 app.post("/kitchen/eod-cash/delete/:shopSlug", requireAuth, requireRole("kitchen"), (req, res) => {
   const reportDate = req.body.report_date || melbourneDateString();
-  db.prepare("DELETE FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ?").run(
+  const sheetType = req.body.sheet_type === "night" ? "night" : "day";
+  db.prepare("DELETE FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = ?").run(
     req.params.shopSlug,
-    reportDate
+    reportDate,
+    sheetType
   );
   res.redirect(`/kitchen/eod-cash?date=${reportDate}`);
 });
@@ -3000,12 +3133,13 @@ app.post("/kitchen/eod-cash/send-test", requireAuth, requireRole("kitchen"), asy
   try {
     const shopSlug = req.body && req.body.shop_slug;
     const reportDate = (req.body && req.body.report_date) || melbourneDateString();
+    const sheetType = req.body && req.body.sheet_type === "night" ? "night" : "day";
     const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(shopSlug);
     if (!shop) return res.status(400).json({ error: "shop_slug is required" });
 
     const sheet = db
-      .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ?")
-      .get(shopSlug, reportDate);
+      .prepare("SELECT * FROM eod_cash_sheets WHERE shop_slug = ? AND report_date = ? AND sheet_type = ?")
+      .get(shopSlug, reportDate, sheetType);
     if (!sheet) return res.status(400).json({ error: "No cash sheet submitted for that shop/date" });
 
     const email = buildEodCashReportEmail(shop.name, reportDate, sheet, true);
