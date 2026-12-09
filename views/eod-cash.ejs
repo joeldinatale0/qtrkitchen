@@ -79,16 +79,17 @@
                 value="<%= existing ? (existing.till_amount_cents / 100).toFixed(2) : '' %>" required /></div>
         </div>
         <div class="eod-big-field">
-          <label>Your Discrepancy<br><span class="muted">Drawer total &minus; float &minus; cash sales. Over = more cash than expected, Short = less.</span></label>
-          <div class="eod-sign-toggle" role="group" id="signToggle">
+          <label>Your Discrepancy<br><span class="muted">Drawer total &minus; float &minus; cash sales. Over = more cash than expected, Short = less. Enter the amount, then press the right one &mdash; or Exact if it's $0.</span></label>
+          <div class="eod-big-input">
+            $ <input type="number" step="0.01" min="0" inputmode="decimal" id="discAmount" placeholder="0.00"
+                value="<%= existing && existing.staff_discrepancy_cents ? Math.abs(existing.staff_discrepancy_cents / 100) : '' %>" />
+          </div>
+          <div class="eod-sign-toggle" role="group" id="signToggle" style="margin-top:10px;">
             <button type="button" class="eod-sign-btn" data-sign="over">OVER</button>
-            <button type="button" class="eod-sign-btn active" data-sign="exact">EXACT</button>
             <button type="button" class="eod-sign-btn" data-sign="short">SHORT</button>
+            <button type="button" class="eod-sign-btn" data-sign="exact">EXACT ($0)</button>
           </div>
-          <div class="eod-big-input" id="discAmountWrap" style="display:none; margin-top:10px;">
-            $ <input type="number" step="0.01" min="0" inputmode="decimal" id="discAmount" placeholder="0.00" />
-          </div>
-          <input type="hidden" name="staff_discrepancy" id="staff_discrepancy" value="<%= existing && existing.staff_discrepancy_cents ? (existing.staff_discrepancy_cents / 100) : 0 %>" />
+          <input type="hidden" name="staff_discrepancy" id="staff_discrepancy" value="<%= existing && existing.staff_discrepancy_cents !== null ? (existing.staff_discrepancy_cents / 100) : '' %>" required />
         </div>
       </div>
 
@@ -178,21 +179,23 @@
 <script>
   const staffDiscHidden = document.getElementById('staff_discrepancy');
   const signButtons = Array.from(document.querySelectorAll('.eod-sign-btn'));
-  const discAmountWrap = document.getElementById('discAmountWrap');
   const discAmount = document.getElementById('discAmount');
   const noteHint = document.getElementById('noteHint');
+  const eodForm = document.getElementById('eodForm');
   const thresholdCents = <%- thresholdCents %>;
 
-  // Pre-fill sign/amount from whatever's already stored in the hidden field
-  // (set server-side from existing.staff_discrepancy_cents).
-  const existingDollars = parseFloat(staffDiscHidden.value) || 0;
-  let currentSign = existingDollars > 0 ? 'over' : existingDollars < 0 ? 'short' : 'exact';
-  if (existingDollars !== 0) discAmount.value = Math.abs(existingDollars).toFixed(2);
+  // Pre-select a sign from whatever's already stored (editing a submitted
+  // sheet) — otherwise nothing is selected until staff presses one
+  // themselves, so a typed amount can never silently post as $0.
+  let currentSign = null;
+  if (staffDiscHidden.value !== '') {
+    const existingDollars = parseFloat(staffDiscHidden.value) || 0;
+    currentSign = existingDollars > 0 ? 'over' : existingDollars < 0 ? 'short' : 'exact';
+  }
 
   function setSign(sign) {
     currentSign = sign;
     signButtons.forEach((b) => b.classList.toggle('active', b.dataset.sign === sign));
-    discAmountWrap.style.display = sign === 'exact' ? 'none' : '';
     if (sign === 'exact') discAmount.value = '';
     recompute();
   }
@@ -215,7 +218,15 @@
   signButtons.forEach((b) => b.addEventListener('click', () => setSign(b.dataset.sign)));
   discAmount.addEventListener('input', recompute);
 
-  setSign(currentSign);
+  eodForm.addEventListener('submit', (e) => {
+    if (!currentSign) {
+      e.preventDefault();
+      alert('Press Over, Short, or Exact ($0) for your discrepancy before submitting.');
+    }
+  });
+
+  if (currentSign) setSign(currentSign);
+  else recompute();
 </script>
 
 </body>
