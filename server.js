@@ -3082,38 +3082,6 @@ app.post("/kitchen/eod-cash/threshold", requireAuth, requireRole("kitchen"), (re
   res.redirect(`/kitchen/eod-cash?date=${req.body.report_date || melbourneDateString()}`);
 });
 
-// TEMP: drives submitEodCashSheet directly, admin-only, so the rebuilt EOD
-// cash flow can be exercised with sample data without needing real shop
-// login/PIN credentials for every shop. Remove after testing.
-app.post(
-  "/kitchen/admin/debug-submit-eod-cash",
-  requireAuth,
-  requireRole("kitchen"),
-  express.json({ limit: "10kb" }),
-  async (req, res) => {
-    try {
-      const { shopSlug, reportDate, sheetType, tillAmount, staffDiscrepancy, note, meltClubUber, submittedBy } = req.body;
-      const toCents = (v) => Math.round((Number(v) || 0) * 100);
-      const result = await submitEodCashSheet(
-        shopSlug,
-        reportDate,
-        sheetType === "night" ? "night" : "day",
-        {
-          tillAmountCents: toCents(tillAmount),
-          staffDiscrepancyCents: toCents(staffDiscrepancy),
-          note: note || null,
-          meltClubUberCents: meltClubUber !== undefined ? toCents(meltClubUber) : null,
-        },
-        submittedBy || "Test",
-        shopSlug
-      );
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
 app.post("/kitchen/eod-cash/delete/:shopSlug", requireAuth, requireRole("kitchen"), (req, res) => {
   const reportDate = req.body.report_date || melbourneDateString();
   const sheetType = req.body.sheet_type === "night" ? "night" : "day";
