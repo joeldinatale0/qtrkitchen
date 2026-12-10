@@ -28,9 +28,10 @@
           <p class="muted" style="margin:0 0 8px;">Handover from the day crew</p>
           <p style="margin:0;">
             Submitted by <strong><%= daySheet.submitted_by || 'unknown' %></strong> —
-            Cash to bank: <strong>$<%= (daySheet.cash_amount_cents / 100).toFixed(2) %></strong> —
-            Float left in: <strong>$<%= (daySheet.float_cents / 100).toFixed(2) %></strong> —
-            Day discrepancy: <strong>$<%= (daySheet.hub_discrepancy_cents / 100).toFixed(2) %></strong>
+            Till amount: <strong>$<%= (daySheet.till_amount_cents / 100).toFixed(2) %></strong> —
+            Cash amount: <strong>$<%= (daySheet.cash_amount_cents / 100).toFixed(2) %></strong> —
+            Cash sales: <strong>$<%= (daySheet.cash_sales_cents / 100).toFixed(2) %></strong> —
+            Discrepancy: <strong>$<%= (daySheet.discrepancy_cents / 100).toFixed(2) %></strong>
           </p>
         </div>
       <% } %>
@@ -38,34 +39,6 @@
 
     <% if (saved && existing) { %>
       <div class="eod-saved-banner">Saved — <%= formatDate(reportDate) %>'s <%= sheetType %> cash sheet has been submitted.</div>
-
-      <div class="card" style="margin-bottom: 16px;">
-        <p class="muted" style="margin:0 0 8px;">Hub figures</p>
-        <table class="eod-table">
-          <thead>
-            <tr>
-              <th>Square Cash<br>Sales</th>
-              <th>Cash to<br>Bank</th>
-              <th>Hub<br>Discrepancy</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>$<%= (existing.cash_sales_cents / 100).toFixed(2) %></td>
-              <td>$<%= (existing.cash_amount_cents / 100).toFixed(2) %></td>
-              <td class="eod-discrepancy <%= existing.hub_discrepancy_cents < 0 ? 'short' : existing.hub_discrepancy_cents > 0 ? 'over' : 'even' %>">
-                $<%= (existing.hub_discrepancy_cents / 100).toFixed(2) %>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <% if (existing.maths_mismatch || existing.flag_over_threshold) { %>
-          <p style="margin:12px 0 0; color:#b3261e; font-weight:600;">
-            <% if (existing.maths_mismatch) { %>⚠ Your maths and the hub's maths don't match.<br><% } %>
-            <% if (existing.flag_over_threshold) { %>⚠ Over the $<%= (thresholdCents / 100).toFixed(2) %> threshold.<% } %>
-          </p>
-        <% } %>
-      </div>
     <% } %>
 
     <form method="POST" action="/eod-cash" id="eodForm">
@@ -74,22 +47,34 @@
 
       <div class="eod-big-fields">
         <div class="eod-big-field">
-          <label for="till_amount">Drawer Total<br><span class="muted">Everything counted in the till</span></label>
+          <label for="till_amount">Total Till Amount<br><span class="muted">Everything counted in the drawer</span></label>
           <div class="eod-big-input">$ <input type="number" step="0.01" inputmode="decimal" name="till_amount" id="till_amount"
                 value="<%= existing ? (existing.till_amount_cents / 100).toFixed(2) : '' %>" required /></div>
         </div>
         <div class="eod-big-field">
-          <label>Your Discrepancy<br><span class="muted">Drawer total &minus; float &minus; cash sales. Over = more cash than expected, Short = less. Enter the amount, then press the right one &mdash; or Exact if it's $0.</span></label>
-          <div class="eod-big-input">
-            $ <input type="number" step="0.01" min="0" inputmode="decimal" id="discAmount" placeholder="0.00"
-                value="<%= existing && existing.staff_discrepancy_cents ? Math.abs(existing.staff_discrepancy_cents / 100) : '' %>" />
+          <label>Float<br><span class="muted">Fixed for this store</span></label>
+          <div class="eod-big-input eod-locked">$ <span id="floatDisplay"><%= (floatCents / 100).toFixed(2) %></span></div>
+        </div>
+      </div>
+
+      <div class="eod-big-fields" style="margin-top: 16px;">
+        <div class="eod-big-field">
+          <label>Total Cash Amount<br><span class="muted">Till amount &minus; float</span></label>
+          <div class="eod-big-input eod-locked">$ <span id="cashAmountDisplay">0.00</span></div>
+        </div>
+        <div class="eod-big-field">
+          <label for="cash_sales">Cash Sales<br><span class="muted">From the Square close-of-day report</span></label>
+          <div class="eod-big-input">$ <input type="number" step="0.01" inputmode="decimal" name="cash_sales" id="cash_sales"
+                value="<%= existing ? (existing.cash_sales_cents / 100).toFixed(2) : '' %>" required /></div>
+        </div>
+      </div>
+
+      <div class="eod-big-fields" style="margin-top: 16px;">
+        <div class="eod-big-field">
+          <label>Discrepancy<br><span class="muted">Cash amount &minus; cash sales</span></label>
+          <div class="eod-big-input eod-locked">
+            <span id="discrepancyDisplay" class="eod-discrepancy even">Exact</span>
           </div>
-          <div class="eod-sign-toggle" role="group" id="signToggle" style="margin-top:10px;">
-            <button type="button" class="eod-sign-btn" data-sign="over">OVER</button>
-            <button type="button" class="eod-sign-btn" data-sign="short">SHORT</button>
-            <button type="button" class="eod-sign-btn" data-sign="exact">EXACT ($0)</button>
-          </div>
-          <input type="hidden" name="staff_discrepancy" id="staff_discrepancy" value="<%= existing && existing.staff_discrepancy_cents !== null ? (existing.staff_discrepancy_cents / 100) : '' %>" required />
         </div>
       </div>
 
@@ -103,15 +88,6 @@
         </div>
       <% } %>
 
-      <div class="eod-big-field" style="margin-top: 16px;">
-        <label for="note">Note<br><span class="muted" id="noteHint">Optional</span></label>
-        <textarea name="note" id="note" rows="2" style="width:100%; font-size: 1rem; padding: 10px; border-radius: 8px; border: 1px solid #ccc;"><%= existing ? (existing.note || '') : '' %></textarea>
-      </div>
-
-      <p class="muted" style="margin-top: 16px;">
-        We'll show you the Square cash sales, cash to bank, and the hub's own discrepancy after you submit — do your own count and maths first.
-      </p>
-
       <button class="btn btn-eod" type="submit" style="margin-top: 16px;">
         <%= existing ? 'Update' : 'Submit' %> Cash Sheet
       </button>
@@ -124,7 +100,7 @@
       <table>
         <thead>
           <tr>
-            <th>Date</th><th>Drawer Total</th><th>Square Cash</th><th>Cash to Bank</th><th>Staff Disc.</th><th>Hub Disc.</th><th>Flags</th>
+            <th>Date</th><th>Till Amount</th><th>Float</th><th>Cash Sales</th><th>Cash Amount</th><th>Discrepancy</th><th>Flags</th>
             <% if (currentUser.slug === 'mooneeponds') { %><th>Melt Club Uber</th><% } %>
             <th></th>
           </tr>
@@ -134,16 +110,13 @@
             <tr>
               <td><%= formatDate(s.report_date) %><%= s.sheet_type === 'night' ? ' (Night)' : '' %></td>
               <td>$<%= (s.till_amount_cents / 100).toFixed(2) %></td>
+              <td>$<%= (s.float_cents / 100).toFixed(2) %></td>
               <td>$<%= (s.cash_sales_cents / 100).toFixed(2) %></td>
               <td>$<%= (s.cash_amount_cents / 100).toFixed(2) %></td>
-              <td><%= s.staff_discrepancy_cents !== null ? '$' + (s.staff_discrepancy_cents / 100).toFixed(2) : '—' %></td>
-              <td class="eod-discrepancy <%= (s.hub_discrepancy_cents !== null ? s.hub_discrepancy_cents : s.discrepancy_cents) < 0 ? 'short' : (s.hub_discrepancy_cents !== null ? s.hub_discrepancy_cents : s.discrepancy_cents) > 0 ? 'over' : 'even' %>">
-                $<%= ((s.hub_discrepancy_cents !== null ? s.hub_discrepancy_cents : s.discrepancy_cents) / 100).toFixed(2) %>
+              <td class="eod-discrepancy <%= s.discrepancy_cents < 0 ? 'short' : s.discrepancy_cents > 0 ? 'over' : 'even' %>">
+                $<%= (s.discrepancy_cents / 100).toFixed(2) %>
               </td>
-              <td>
-                <% if (s.maths_mismatch) { %>mismatch<% } %>
-                <% if (s.flag_over_threshold) { %> over<% } %>
-              </td>
+              <td><% if (s.flag_over_threshold) { %>over<% } %></td>
               <% if (currentUser.slug === 'mooneeponds') { %>
                 <td><%= s.melt_club_uber_cents !== null ? '$' + (s.melt_club_uber_cents / 100).toFixed(2) : '—' %></td>
               <% } %>
@@ -164,69 +137,45 @@
   .eod-big-input input {
     font-size: 1.6rem; padding: 14px; width: 100%; border-radius: 10px; border: 1px solid var(--qtr-baby-blue); max-width: 260px;
   }
-  .eod-big-input input:focus, #note:focus { outline: 2px solid var(--qtr-burgundy); }
-  #note { border: 1px solid var(--qtr-baby-blue) !important; }
+  .eod-big-input input:focus { outline: 2px solid var(--qtr-burgundy); }
 
-  .eod-sign-toggle { display: flex; gap: 10px; flex-wrap: wrap; }
-  .eod-sign-btn {
-    flex: 1; min-width: 90px; font-size: 1.1rem; font-weight: 700; padding: 16px 10px;
-    border-radius: 10px; border: 2px solid var(--qtr-baby-blue); background: #fff;
-    color: var(--qtr-burgundy); cursor: pointer;
+  .eod-locked {
+    padding: 14px; border-radius: 10px; background: var(--qtr-cream); border: 1px solid var(--qtr-baby-blue);
+    max-width: 260px; color: var(--qtr-burgundy); opacity: 0.85;
   }
-  .eod-sign-btn.active { background: var(--qtr-burgundy); color: #fff; border-color: var(--qtr-burgundy); }
+  .eod-locked .eod-discrepancy { font-size: 1.3rem; font-weight: 700; }
 </style>
 
 <script>
-  const staffDiscHidden = document.getElementById('staff_discrepancy');
-  const signButtons = Array.from(document.querySelectorAll('.eod-sign-btn'));
-  const discAmount = document.getElementById('discAmount');
-  const noteHint = document.getElementById('noteHint');
-  const eodForm = document.getElementById('eodForm');
-  const thresholdCents = <%- thresholdCents %>;
-
-  // Pre-select a sign from whatever's already stored (editing a submitted
-  // sheet) — otherwise nothing is selected until staff presses one
-  // themselves, so a typed amount can never silently post as $0.
-  let currentSign = null;
-  if (staffDiscHidden.value !== '') {
-    const existingDollars = parseFloat(staffDiscHidden.value) || 0;
-    currentSign = existingDollars > 0 ? 'over' : existingDollars < 0 ? 'short' : 'exact';
-  }
-
-  function setSign(sign) {
-    currentSign = sign;
-    signButtons.forEach((b) => b.classList.toggle('active', b.dataset.sign === sign));
-    if (sign === 'exact') discAmount.value = '';
-    recompute();
-  }
+  const tillInput = document.getElementById('till_amount');
+  const cashSalesInput = document.getElementById('cash_sales');
+  const cashAmountDisplay = document.getElementById('cashAmountDisplay');
+  const discrepancyDisplay = document.getElementById('discrepancyDisplay');
+  const floatCents = <%- floatCents %>;
 
   function recompute() {
-    const amount = Math.abs(parseFloat(discAmount.value) || 0);
-    const signed = currentSign === 'over' ? amount : currentSign === 'short' ? -amount : 0;
-    staffDiscHidden.value = signed.toFixed(2);
+    const tillCents = Math.round((parseFloat(tillInput.value) || 0) * 100);
+    const cashSalesCents = Math.round((parseFloat(cashSalesInput.value) || 0) * 100);
+    const cashAmountCents = tillCents - floatCents;
+    cashAmountDisplay.textContent = (cashAmountCents / 100).toFixed(2);
 
-    const cents = Math.round(signed * 100);
-    if (Math.abs(cents) > thresholdCents) {
-      noteHint.textContent = 'Required — your discrepancy is over $' + (thresholdCents / 100).toFixed(2);
-      noteHint.style.color = '#b3261e';
+    const discrepancyCents = cashAmountCents - cashSalesCents;
+    discrepancyDisplay.classList.remove('short', 'over', 'even');
+    if (discrepancyCents === 0) {
+      discrepancyDisplay.textContent = 'Exact';
+      discrepancyDisplay.classList.add('even');
+    } else if (discrepancyCents > 0) {
+      discrepancyDisplay.textContent = 'Over $' + (discrepancyCents / 100).toFixed(2);
+      discrepancyDisplay.classList.add('over');
     } else {
-      noteHint.textContent = 'Optional';
-      noteHint.style.color = '';
+      discrepancyDisplay.textContent = 'Short $' + (Math.abs(discrepancyCents) / 100).toFixed(2);
+      discrepancyDisplay.classList.add('short');
     }
   }
 
-  signButtons.forEach((b) => b.addEventListener('click', () => setSign(b.dataset.sign)));
-  discAmount.addEventListener('input', recompute);
-
-  eodForm.addEventListener('submit', (e) => {
-    if (!currentSign) {
-      e.preventDefault();
-      alert('Press Over, Short, or Exact ($0) for your discrepancy before submitting.');
-    }
-  });
-
-  if (currentSign) setSign(currentSign);
-  else recompute();
+  tillInput.addEventListener('input', recompute);
+  cashSalesInput.addEventListener('input', recompute);
+  recompute();
 </script>
 
 </body>

@@ -25,9 +25,6 @@ const {
   fetchTandaUsers,
   UBER_EATS_TRACKING_START_DATE,
   UBER_ESTIMATED_TAKE_RATE,
-  fetchSquareCashTendersForDay,
-  sumCashTendersInWindow,
-  melbourneDayRangeUtc,
 } = require("./shop-reports");
 const { createMcpRouter } = require("./mcp-server");
 const {
@@ -511,19 +508,15 @@ function buildEodCashReportEmail(shopName, reportDate, sheet, isUpdate, submitte
     `EOD Cash Report — ${shopName}${label} — ${reportDate}`,
     `Submitted by: ${submittedBy || "unknown"}`,
     ``,
-    `  Drawer Total:      ${money(sheet.till_amount_cents)}`,
+    `  Total Till Amount: ${money(sheet.till_amount_cents)}`,
     `  Float:             ${money(sheet.float_cents)}`,
-    `  Square Cash Sales: ${money(sheet.cash_sales_cents)}`,
-    `  Cash to Bank:      ${money(sheet.cash_amount_cents)}`,
-    ``,
-    `  Staff Discrepancy: ${money(sheet.staff_discrepancy_cents)}`,
-    `  Hub Discrepancy:   ${money(sheet.hub_discrepancy_cents)}`,
+    `  Total Cash Amount: ${money(sheet.cash_amount_cents)}`,
+    `  Cash Sales:        ${money(sheet.cash_sales_cents)}`,
+    `  Discrepancy:       ${money(sheet.discrepancy_cents)}`,
   ];
   const flags = [];
-  if (sheet.maths_mismatch) flags.push("MATHS MISMATCH — staff and hub discrepancy don't agree");
-  if (sheet.flag_over_threshold) flags.push("OVER THRESHOLD — hub discrepancy flagged");
+  if (sheet.flag_over_threshold) flags.push("OVER THRESHOLD — discrepancy flagged");
   if (flags.length) lines.push(``, ...flags.map((f) => `  ⚠ ${f}`));
-  if (sheet.note) lines.push(``, `  Note: ${sheet.note}`);
   if (sheet.melt_club_uber_cents !== null && sheet.melt_club_uber_cents !== undefined) {
     lines.push(``, `  Melt Club Uber Sales: ${money(sheet.melt_club_uber_cents)}`);
   }
@@ -872,48 +865,22 @@ app.get("/eod-cash", requireAuth, requireRole("shop"), (req, res) => {
 
 // Shared by the real staff-facing route below and nothing else in normal
 // operation — pulled out on its own so the exact same logic (float lookup,
-// live Square cash pull, hub discrepancy/flag calculation, email) runs
-// however it's invoked. Returns { error } if the note-required check
-// fails, otherwise { sheet, isUpdate }.
+// discrepancy/flag calculation, email) runs however it's invoked. Staff
+// enter till amount and cash sales themselves; everything else is derived
+// from those two figures plus the shop's float. Returns { sheet, isUpdate }.
 async function submitEodCashSheet(shopSlug, reportDate, sheetType, fields, submittedBy, shopName) {
   const tillAmountCents = fields.tillAmountCents;
-  const staffDiscrepancyCents = fields.staffDiscrepancyCents;
-  const note = fields.note || null;
+  const cashSalesCents = fields.cashSalesCents;
   const thresholdCents = getEodCashThresholdCents();
-
-  if (Math.abs(staffDiscrepancyCents) > thresholdCents && !note) {
-    return { error: "A note is required — your discrepancy is more than the threshold." };
-  }
 
   const meltClubUberCents = showsSplitUberFields(shopSlug) ? fields.meltClubUberCents : null;
 
   const floatSetting = db.prepare("SELECT float_cents FROM shop_float_settings WHERE shop_slug = ?").get(shopSlug);
   const floatCents = floatSetting ? floatSetting.float_cents : 50000;
 
-  // Live Square cash pull, split by time of day for Quarter Two's Fri/Sat
-  // day/night boundary (17:00 Melbourne time) so a cash tender taken
-  // during the day's trade never lands in the night sheet's total, or
-  // vice versa.
-  let squareCashSalesCents = 0;
-  try {
-    const tenders = await fetchSquareCashTendersForDay(shopSlug, reportDate);
-    if (shopSlug === "mooneeponds" && isFriOrSat(reportDate)) {
-      const { startUtc, endUtc } = melbourneDayRangeUtc(reportDate);
-      const boundaryUtc = new Date(startUtc.getTime() + 17 * 60 * 60 * 1000);
-      const windowStart = sheetType === "night" ? boundaryUtc : startUtc;
-      const windowEnd = sheetType === "night" ? endUtc : boundaryUtc;
-      squareCashSalesCents = sumCashTendersInWindow(tenders, windowStart, windowEnd);
-    } else {
-      squareCashSalesCents = tenders.reduce((s, t) => s + t.amountCents, 0);
-    }
-  } catch (err) {
-    console.error("EOD cash: Square cash pull failed:", err.message);
-  }
-
-  const cashToBankCents = tillAmountCents - floatCents;
-  const hubDiscrepancyCents = tillAmountCents - floatCents - squareCashSalesCents;
-  const mathsMismatch = staffDiscrepancyCents !== hubDiscrepancyCents ? 1 : 0;
-  const flagOverThreshold = Math.abs(hubDiscrepancyCents) > thresholdCents ? 1 : 0;
+  const cashAmountCents = tillAmountCents - floatCents;
+  const discrepancyCents = cashAmountCents - cashSalesCents;
+  const flagOverThreshold = Math.abs(discrepancyCents) > thresholdCents ? 1 : 0;
 
   const isUpdate = Boolean(
     db
@@ -924,18 +891,18 @@ async function submitEodCashSheet(shopSlug, reportDate, sheetType, fields, submi
   db.prepare(
     `INSERT INTO eod_cash_sheets
        (shop_slug, report_date, sheet_type, till_amount_cents, cash_sales_cents, float_cents, cash_amount_cents, discrepancy_cents, staff_discrepancy_cents, hub_discrepancy_cents, maths_mismatch, flag_over_threshold, note, melt_club_uber_cents, submitted_by, submitted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, ?, CURRENT_TIMESTAMP)
      ON CONFLICT(shop_slug, report_date, sheet_type) DO UPDATE SET
        till_amount_cents = excluded.till_amount_cents,
        cash_sales_cents = excluded.cash_sales_cents,
        float_cents = excluded.float_cents,
        cash_amount_cents = excluded.cash_amount_cents,
        discrepancy_cents = excluded.discrepancy_cents,
-       staff_discrepancy_cents = excluded.staff_discrepancy_cents,
-       hub_discrepancy_cents = excluded.hub_discrepancy_cents,
-       maths_mismatch = excluded.maths_mismatch,
+       staff_discrepancy_cents = NULL,
+       hub_discrepancy_cents = NULL,
+       maths_mismatch = NULL,
        flag_over_threshold = excluded.flag_over_threshold,
-       note = excluded.note,
+       note = NULL,
        melt_club_uber_cents = excluded.melt_club_uber_cents,
        submitted_by = excluded.submitted_by,
        submitted_at = CURRENT_TIMESTAMP`
@@ -944,15 +911,11 @@ async function submitEodCashSheet(shopSlug, reportDate, sheetType, fields, submi
     reportDate,
     sheetType,
     tillAmountCents,
-    squareCashSalesCents,
+    cashSalesCents,
     floatCents,
-    cashToBankCents,
-    hubDiscrepancyCents,
-    staffDiscrepancyCents,
-    hubDiscrepancyCents,
-    mathsMismatch,
+    cashAmountCents,
+    discrepancyCents,
     flagOverThreshold,
-    note,
     meltClubUberCents,
     submittedBy
   );
@@ -961,13 +924,10 @@ async function submitEodCashSheet(shopSlug, reportDate, sheetType, fields, submi
     sheet_type: sheetType,
     till_amount_cents: tillAmountCents,
     float_cents: floatCents,
-    cash_sales_cents: squareCashSalesCents,
-    cash_amount_cents: cashToBankCents,
-    staff_discrepancy_cents: staffDiscrepancyCents,
-    hub_discrepancy_cents: hubDiscrepancyCents,
-    maths_mismatch: mathsMismatch,
+    cash_sales_cents: cashSalesCents,
+    cash_amount_cents: cashAmountCents,
+    discrepancy_cents: discrepancyCents,
     flag_over_threshold: flagOverThreshold,
-    note,
     melt_club_uber_cents: meltClubUberCents,
   };
 
@@ -992,23 +952,18 @@ app.post("/eod-cash", requireAuth, requireRole("shop"), async (req, res) => {
   const sheetType = quarterTwoSheetType(shopSlug, reportDate);
 
   const toCents = (v) => Math.round((Number(v) || 0) * 100);
-  const result = await submitEodCashSheet(
+  await submitEodCashSheet(
     shopSlug,
     reportDate,
     sheetType,
     {
       tillAmountCents: toCents(req.body.till_amount),
-      staffDiscrepancyCents: toCents(req.body.staff_discrepancy),
-      note: (req.body.note || "").trim() || null,
+      cashSalesCents: toCents(req.body.cash_sales),
       meltClubUberCents: toCents(req.body.melt_club_uber),
     },
     req.session.staffMember.name,
     req.session.user.name
   );
-
-  if (result.error) {
-    return res.redirect(`/eod-cash?date=${reportDate}&error=${encodeURIComponent(result.error)}`);
-  }
 
   res.redirect(`/eod-cash?date=${reportDate}&saved=1`);
 });

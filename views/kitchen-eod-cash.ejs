@@ -31,15 +31,13 @@
         <tr>
           <th>Store</th>
           <th>Staff</th>
-          <th>Drawer Total</th>
+          <th>Till Amount</th>
           <th>Float</th>
-          <th>Square Cash</th>
-          <th>Cash to Bank</th>
-          <th>Staff Disc.</th>
-          <th>Hub Disc.</th>
+          <th>Cash Amount</th>
+          <th>Cash Sales</th>
+          <th>Discrepancy</th>
           <th>Flags</th>
           <th>Melt Club Uber</th>
-          <th>Note</th>
           <th></th>
         </tr>
       </thead>
@@ -58,20 +56,17 @@
               </td>
               <% if (s) { %>
                 <td data-label="Staff"><%= s.submitted_by || 'unknown' %></td>
-                <td data-label="Drawer Total">$<%= (s.till_amount_cents / 100).toFixed(2) %></td>
+                <td data-label="Till Amount">$<%= (s.till_amount_cents / 100).toFixed(2) %></td>
                 <td data-label="Float">$<%= (s.float_cents / 100).toFixed(2) %></td>
-                <td data-label="Square Cash">$<%= (s.cash_sales_cents / 100).toFixed(2) %></td>
-                <td data-label="Cash to Bank" class="eod-computed">$<%= (s.cash_amount_cents / 100).toFixed(2) %></td>
-                <td data-label="Staff Disc."><%= s.staff_discrepancy_cents !== null ? '$' + (s.staff_discrepancy_cents / 100).toFixed(2) : '—' %></td>
-                <td data-label="Hub Disc." class="eod-discrepancy <%= (s.hub_discrepancy_cents !== null ? s.hub_discrepancy_cents : s.discrepancy_cents) < 0 ? 'short' : (s.hub_discrepancy_cents !== null ? s.hub_discrepancy_cents : s.discrepancy_cents) > 0 ? 'over' : 'even' %>">
-                  $<%= ((s.hub_discrepancy_cents !== null ? s.hub_discrepancy_cents : s.discrepancy_cents) / 100).toFixed(2) %>
+                <td data-label="Cash Amount" class="eod-computed">$<%= (s.cash_amount_cents / 100).toFixed(2) %></td>
+                <td data-label="Cash Sales">$<%= (s.cash_sales_cents / 100).toFixed(2) %></td>
+                <td data-label="Discrepancy" class="eod-discrepancy <%= s.discrepancy_cents < 0 ? 'short' : s.discrepancy_cents > 0 ? 'over' : 'even' %>">
+                  $<%= (s.discrepancy_cents / 100).toFixed(2) %>
                 </td>
                 <td data-label="Flags">
-                  <% if (s.maths_mismatch) { %>mismatch <% } %>
                   <% if (s.flag_over_threshold) { %>over<% } %>
                 </td>
                 <td data-label="Melt Club Uber"><%= s.melt_club_uber_cents !== null ? '$' + (s.melt_club_uber_cents / 100).toFixed(2) : '—' %></td>
-                <td data-label="Note"><%= s.note || '—' %></td>
                 <td data-label="">
                   <form method="POST" action="/kitchen/eod-cash/delete/<%= shop.slug %>" class="inline-form"
                         onsubmit="return confirm('Delete this cash sheet?');">
@@ -81,7 +76,7 @@
                   </form>
                 </td>
               <% } else { %>
-                <td colspan="10" class="muted">Not submitted yet</td>
+                <td colspan="9" class="muted">Not submitted yet</td>
               <% } %>
             </tr>
           <% }) %>
@@ -106,7 +101,7 @@
   </div>
 
   <h2 style="margin-top: 40px;">Discrepancy Flag Threshold</h2>
-  <p class="subtitle">A staff note is required, and the sheet is flagged, when the hub's discrepancy is more than this amount either way.</p>
+  <p class="subtitle">The sheet is flagged to Joel when the discrepancy is more than this amount either way.</p>
   <div class="card">
     <form method="POST" action="/kitchen/eod-cash/threshold" class="inline-form" style="display: flex; gap: 8px; align-items: center;">
       <input type="hidden" name="report_date" value="<%= reportDate %>" />

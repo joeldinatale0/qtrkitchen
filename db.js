@@ -641,13 +641,13 @@ ensureColumn("eod_cash_sheets", "nights_cash_cents", "INTEGER");
 // consistency with every other shop's single Uber column.
 ensureColumn("eod_cash_sheets", "quartertwo_uber_cents", "INTEGER");
 ensureColumn("eod_cash_sheets", "melt_club_uber_cents", "INTEGER");
-// From the EOD cash rebuild onward: cash_sales_cents is pulled live from
-// Square (not typed by staff), cash_amount_cents ("cash to bank") and
-// discrepancy_cents are hub-computed rather than staff-typed. These columns
-// capture what's new in that flow — staff's own calculated figure, the
-// hub's own figure, whether they disagree, whether the hub figure is past
-// the configurable threshold, and the staff note. All null on every row
-// from before the rebuild, which never had this distinction.
+// staff_discrepancy_cents/hub_discrepancy_cents/maths_mismatch/note briefly
+// existed for a staff-vs-hub reconciliation flow (staff typed their own
+// discrepancy, the hub pulled cash sales live from Square and compared) —
+// since superseded by a simpler flow where staff type both the till amount
+// and the cash sales themselves and discrepancy_cents is the one figure.
+// Columns kept (always null going forward) so old rows' history isn't lost.
+// flag_over_threshold lives on; it's still set from discrepancy_cents.
 ensureColumn("eod_cash_sheets", "staff_discrepancy_cents", "INTEGER");
 ensureColumn("eod_cash_sheets", "hub_discrepancy_cents", "INTEGER");
 ensureColumn("eod_cash_sheets", "maths_mismatch", "INTEGER");
