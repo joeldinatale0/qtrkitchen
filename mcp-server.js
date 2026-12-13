@@ -29,6 +29,12 @@ const {
   summarizeUberEatsOrders,
   isUberEatsOrder,
   classifyPaymentType,
+  classifyChannel,
+  formatPaymentWithChannel,
+  normalizeChannel,
+  summarizeOrderAheadOrders,
+  CHANNELS,
+  CHANNEL_LABELS,
   LOYALTY_SHOPS,
   fetchLabourDataForShops,
   fetchTandaDepartmentIds,
@@ -238,6 +244,8 @@ async function getSquareSalesData(shops, start, end) {
         transactionCount: r.transaction_count,
         uberEatsNetSalesCents: r.uber_eats_net_sales_cents || 0,
         uberEatsOrderCount: r.uber_eats_order_count || 0,
+        orderAheadNetSalesCents: r.order_ahead_net_sales_cents || 0,
+        orderAheadOrderCount: r.order_ahead_order_count || 0,
       });
     }
     for (const r of readSquareItemSales(db, reportingShops, start, historicalEnd)) {
@@ -280,6 +288,7 @@ async function getSquareSalesData(shops, start, end) {
       if (!orders) continue;
       const s = summarizeSquareOrders(orders, {});
       const uberEats = summarizeUberEatsOrders(orders, todayStr);
+      const orderAhead = summarizeOrderAheadOrders(orders);
       dayRows.push({
         shopSlug: slug,
         date: todayStr,
@@ -290,6 +299,8 @@ async function getSquareSalesData(shops, start, end) {
         transactionCount: s.transactionCount,
         uberEatsNetSalesCents: uberEats.netSalesCents,
         uberEatsOrderCount: uberEats.orderCount,
+        orderAheadNetSalesCents: orderAhead.netSalesCents,
+        orderAheadOrderCount: orderAhead.orderCount,
       });
       for (const [name, stat] of Object.entries(s.productStats)) {
         itemRows.push({ shopSlug: slug, date: todayStr, name, variation: "", qty: stat.qty, revenueCents: Math.round(stat.revenue * 100) });
@@ -393,10 +404,12 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
     const discounts = rows.reduce((s, r) => s + r.discountsCents, 0) / 100;
     const uberEatsNetSales = rows.reduce((s, r) => s + (r.uberEatsNetSalesCents || 0), 0) / 100;
     const uberEatsOrderCount = rows.reduce((s, r) => s + (r.uberEatsOrderCount || 0), 0);
-    const uberEatsSuffix =
-      uberEatsOrderCount > 0
-        ? ` (of which ${formatMoney(uberEatsNetSales)} via Uber Eats across ${uberEatsOrderCount} order(s))`
-        : "";
+    const orderAheadNetSales = rows.reduce((s, r) => s + (r.orderAheadNetSalesCents || 0), 0) / 100;
+    const orderAheadOrderCount = rows.reduce((s, r) => s + (r.orderAheadOrderCount || 0), 0);
+    const channelParts = [];
+    if (uberEatsOrderCount > 0) channelParts.push(`${formatMoney(uberEatsNetSales)} via Uber Eats across ${uberEatsOrderCount} order(s)`);
+    if (orderAheadOrderCount > 0) channelParts.push(`${formatMoney(orderAheadNetSales)} via Order Ahead across ${orderAheadOrderCount} order(s)`);
+    const uberEatsSuffix = channelParts.length ? ` (of which ${channelParts.join("; ")})` : "";
     lines.push(
       needles.length > 0
         ? `  ${ALL_SHOP_NAMES[slug] || slug}: ${formatMoney(netSales)} net sales, ${txCount} transactions`
@@ -479,16 +492,29 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
   } else if (effectiveGroupBy === "shop") {
     lines.push("(See per-shop totals above.)");
   } else if (effectiveGroupBy === "day") {
+    // One row per shop per day when more than one shop is in play, so each
+    // shop's Uber Eats / Order Ahead figures stay visible on their own.
+    const multiShop = new Set(dayRows.map((r) => r.shopSlug)).size > 1;
     const byDay = {};
     for (const r of dayRows) {
-      if (!byDay[r.date]) byDay[r.date] = { netSalesCents: 0, transactionCount: 0 };
-      byDay[r.date].netSalesCents += r.netSalesCents;
-      byDay[r.date].transactionCount += r.transactionCount;
+      const key = multiShop ? `${r.date} — ${ALL_SHOP_NAMES[r.shopSlug] || r.shopSlug}` : r.date;
+      if (!byDay[key]) byDay[key] = { netSalesCents: 0, transactionCount: 0, uberCents: 0, uberCount: 0, oaCents: 0, oaCount: 0 };
+      byDay[key].netSalesCents += r.netSalesCents;
+      byDay[key].transactionCount += r.transactionCount;
+      byDay[key].uberCents += r.uberEatsNetSalesCents || 0;
+      byDay[key].uberCount += r.uberEatsOrderCount || 0;
+      byDay[key].oaCents += r.orderAheadNetSalesCents || 0;
+      byDay[key].oaCount += r.orderAheadOrderCount || 0;
     }
     const rows = Object.entries(byDay).sort((a, b) => a[0].localeCompare(b[0]));
     const p = paginate(rows, limit, offset);
-    lines.push("By day:");
-    for (const [day, s] of p.page) lines.push(`  ${day}: ${formatMoney(s.netSalesCents / 100)} (${s.transactionCount} transactions)`);
+    lines.push(multiShop ? "By day, per shop:" : "By day:");
+    for (const [day, s] of p.page) {
+      const extras = [];
+      if (s.uberCount > 0) extras.push(`Uber Eats ${formatMoney(s.uberCents / 100)} / ${s.uberCount} order(s)`);
+      if (s.oaCount > 0) extras.push(`Order Ahead ${formatMoney(s.oaCents / 100)} / ${s.oaCount} order(s)`);
+      lines.push(`  ${day}: ${formatMoney(s.netSalesCents / 100)} (${s.transactionCount} transactions)${extras.length ? ` — ${extras.join(", ")}` : ""}`);
+    }
     lines.push(paginationFooter(p));
   } else if (effectiveGroupBy === "hour") {
     const byHour = {};
@@ -524,7 +550,7 @@ async function searchSquareSales({ shops, start, end, groupBy, itemNameContains,
 // the nightly snapshot job (see snapshot-jobs.js) — instant, no Square call.
 // Only TODAY, if it's in range, goes live. Mirrors getSquareSalesData's
 // split above, just for itemised transactions instead of aggregates.
-async function getSquareTransactionsData(shops, start, end) {
+async function getSquareTransactionsData(shops, start, end, channel = null) {
   const todayStr = todayMelbourneStr();
   const historicalEnd = end < todayStr ? end : addDaysISO(todayStr, -1);
   const needsLiveToday = start <= todayStr && todayStr <= end;
@@ -533,7 +559,7 @@ async function getSquareTransactionsData(shops, start, end) {
 
   if (start <= historicalEnd) {
     const reportingShops = shops.map(toReportingSlug);
-    for (const r of readSquareTransactions(db, reportingShops, start, historicalEnd)) {
+    for (const r of readSquareTransactions(db, reportingShops, start, historicalEnd, channel)) {
       const orderingSlug = fromReportingSlug(r.shop_slug);
       if (!shops.includes(orderingSlug)) continue;
       let items;
@@ -552,6 +578,9 @@ async function getSquareTransactionsData(shops, start, end) {
           items.map((it) => `${it.name}${it.variation ? ` (${it.variation})` : ""} x${it.qty}`).join(", ") ||
           "(no line items)",
         paymentType: r.payment_type,
+        channel: r.channel,
+        orderId: r.order_id,
+        orderAheadNumber: r.order_ahead_number || null,
       });
     }
   }
@@ -573,6 +602,8 @@ async function getSquareTransactionsData(shops, start, end) {
       try {
         const orders = await fetchSquareOrders(config.squareTokenEnvVar, config.squareLocationId, startUtc, endUtc);
         for (const o of orders) {
+          const oChannel = classifyChannel(o);
+          if (channel && oChannel !== channel) continue;
           const items = (o.line_items || [])
             .map((li) => `${(li.name || "").trim()}${li.variation_name ? ` (${li.variation_name})` : ""} x${li.quantity}`)
             .join(", ");
@@ -584,6 +615,9 @@ async function getSquareTransactionsData(shops, start, end) {
             discountCents: o.total_discount_money?.amount || 0,
             items: items || "(no line items)",
             paymentType: classifyPaymentType(o),
+            channel: oChannel,
+            orderId: o.id,
+            orderAheadNumber: oChannel === "order_ahead" ? o.reference_id || null : null,
           });
         }
       } catch (err) {
@@ -606,12 +640,20 @@ async function getSquareTransactionsData(shops, start, end) {
 // we make on Uber Eats" over any range, prefer search_square_sales (reads
 // the saved daily totals) — this tool is for looking at individual
 // transactions.
-async function searchSquareTransactions({ shops, start, end, paymentType, limit, offset }) {
+async function searchSquareTransactions({ shops, start, end, paymentType, channel, limit, offset }) {
   if (!validDateRange(start, end)) return "Invalid date range — start must be <= end, both YYYY-MM-DD.";
   const resolvedShops = resolveShops(shops);
+  const channelFilter = channel ? normalizeChannel(channel) : null;
+  if (channel && !channelFilter) {
+    return `Unknown channel "${channel}" — use one of: ${CHANNELS.join(", ")}.`;
+  }
 
-  const { rows: allTx, errors, note } = await getSquareTransactionsData(resolvedShops, start, end);
-  const lines = [`SQUARE TRANSACTIONS — ${start} to ${end} (Melbourne time)`, `(${note})`, ""];
+  const { rows: allTx, errors, note } = await getSquareTransactionsData(resolvedShops, start, end, channelFilter);
+  const lines = [
+    `SQUARE TRANSACTIONS — ${start} to ${end} (Melbourne time)${channelFilter ? ` — ${CHANNEL_LABELS[channelFilter]} only` : ""}`,
+    `(${note})`,
+    "",
+  ];
   for (const [slug, msg] of Object.entries(errors)) lines.push(`(${ALL_SHOP_NAMES[slug] || slug}: ${msg})`);
   if (Object.keys(errors).length) lines.push("");
 
@@ -620,13 +662,31 @@ async function searchSquareTransactions({ shops, start, end, paymentType, limit,
     : allTx;
   filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt)); // most recent first, matching Square's own transactions screen
 
+  const filterDesc = [channelFilter ? `channel ${CHANNEL_LABELS[channelFilter]}` : null, paymentType ? `payment type "${paymentType}"` : null]
+    .filter(Boolean)
+    .join(" and ");
+
   if (filtered.length === 0) {
-    lines.push("No transactions found for that range" + (paymentType ? ` matching payment type "${paymentType}"` : "") + ".");
+    lines.push("No transactions found for that range" + (filterDesc ? ` matching ${filterDesc}` : "") + ".");
     return withCurrency(lines.join("\n"));
   }
 
   const totalAmount = filtered.reduce((s, t) => s + t.totalCents, 0) / 100;
-  lines.push(`Total: ${formatMoney(totalAmount)} across ${filtered.length} transaction(s)${paymentType ? ` matching "${paymentType}"` : ""}.`, "");
+  lines.push(`Total: ${formatMoney(totalAmount)} across ${filtered.length} transaction(s)${filterDesc ? ` matching ${filterDesc}` : ""}.`, "");
+
+  const channelLabelOf = (t) => (t.channel ? CHANNEL_LABELS[t.channel] || t.channel : "Unknown (saved before channel tagging)");
+  const byChannel = {};
+  for (const t of filtered) {
+    const key = channelLabelOf(t);
+    if (!byChannel[key]) byChannel[key] = { count: 0, cents: 0 };
+    byChannel[key].count += 1;
+    byChannel[key].cents += t.totalCents;
+  }
+  lines.push("By channel:");
+  for (const [label, s] of Object.entries(byChannel).sort((a, b) => b[1].cents - a[1].cents)) {
+    lines.push(`  ${label}: ${formatMoney(s.cents / 100)} across ${s.count} transaction(s)`);
+  }
+  lines.push("");
 
   const byPaymentType = {};
   for (const t of filtered) {
@@ -643,8 +703,10 @@ async function searchSquareTransactions({ shops, start, end, paymentType, limit,
   const p = paginate(filtered, limit, offset);
   lines.push("Transactions (most recent first):");
   for (const t of p.page) {
+    const payment = t.channel ? formatPaymentWithChannel(t.paymentType, t.channel) : t.paymentType;
+    const oaNumber = t.orderAheadNumber ? ` #${t.orderAheadNumber}` : "";
     lines.push(
-      `  ${t.dateTime} — ${t.shop} — ${formatMoney(t.totalCents / 100)} — ${t.items} — discount: ${formatMoney(t.discountCents / 100)} — ${t.paymentType}`
+      `  ${t.dateTime} — ${t.shop} — ${formatMoney(t.totalCents / 100)} — ${t.items} — discount: ${formatMoney(t.discountCents / 100)} — ${payment}${oaNumber}`
     );
   }
   lines.push(paginationFooter(p));
@@ -1573,9 +1635,9 @@ function getServer() {
             "SHOPS: essendon, highpoint, mooneeponds (= Quarter Two, display name used elsewhere), melbournecentral.",
             "melbournecentral has no Square/Tanda connection (no sales/labour/report data), but has invoices/orders/EOD cash like the others.",
             "",
-            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\",\"protein\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Vanilla protein oats\", \"Blueberry protein chia pudding\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. Essendon's Grab n Go items were renamed \"[Flavor] [type]\" -> \"[Flavor] protein [type]\" on 2 Dec 2026 (Highpoint partway through the same rename); groupBy \"item\"/\"top_sellers\" already collapses known old/new name pairs into one row (see ITEM_NAME_ALIASES) so a trend isn't split by the rename — tell Joel if you spot an unaliased rename so it can be added. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) — already included in net sales, just shown separately too.",
+            "- search_square_sales: sales totals/by shop/by day/by hour/by item/top sellers. essendon/highpoint/mooneeponds only. Past dates are instant (saved nightly snapshot store), today is live. Pass itemNameContains to count units sold of a product group instead of whole-order totals — e.g. for Grab n Go, use [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\",\"protein\"]: Highpoint's POS names it \"GNG combo\"/\"GNG cans\", while Essendon's POS names individual flavors (\"Vanilla protein oats\", \"Blueberry protein chia pudding\", etc) — confirmed against real data, use both keyword sets together for full coverage across shops. Essendon's Grab n Go items were renamed \"[Flavor] [type]\" -> \"[Flavor] protein [type]\" on 2 Dec 2026 (Highpoint partway through the same rename); groupBy \"item\"/\"top_sellers\" already collapses known old/new name pairs into one row (see ITEM_NAME_ALIASES) so a trend isn't split by the rename — tell Joel if you spot an unaliased rename so it can be added. itemNameContains + groupBy hour works too — gives which hour sells the most of that item group, per shop. Per-shop totals also break out Uber Eats orders placed through Square (confirmed live at Essendon via the Square<->Uber Eats integration — a shop with no such link just shows 0) and QTR Order Ahead app orders — both already included in net sales, just shown separately too; groupBy \"day\" shows both per shop per day (saved in square_daily_totals.uber_eats_* / order_ahead_*).",
             "- search_square_refunds: refunds by shop/date range — always live (not in the snapshot store).",
-            "- search_square_transactions: itemised list of every Square transaction in a shop/date range (time, total, items, discount, payment type incl. \"Uber Eats payment\"). Past dates are instant (saved in square_transactions by the nightly snapshot job), today is live.",
+            "- search_square_transactions: itemised list of every Square transaction in a shop/date range (time, total, items, discount, payment type + channel, e.g. \"Card · Order Ahead\", \"Uber Eats payment\", \"Cash · In-store\"). Pass channel=\"order_ahead\" (or uber/pos/other) to filter by channel. Past dates are instant (saved in square_transactions by the nightly snapshot job, which stores a channel column), today is live.",
             "- square_uber_item_sales (query_database table, not its own tool): per-shop per-day item sales via Uber Eats only (item_name, variation_name, quantity, net_revenue_cents) — from UBER_EATS_TRACKING_START_DATE onward. Sum/sort this over a date range to answer \"what sells best/worst on Uber Eats at X\" — query_database can do that directly.",
             "- search_labour: who worked, hours, labour cost (wage + super), labour % (same definition as the daily report). Always names no-clock-out and unapproved shifts, not just counts them. Prefer employeeId over employeeName (names can collide, e.g. two Alexes — handled by listing each separately). Past dates instant (saved store), today live. groupBy hour excludes today.",
             "- get_staff_on_shift: who was working at a specific shop/date/time, from real shift start/finish times.",
@@ -1608,7 +1670,7 @@ function getServer() {
     "search_square_sales",
     {
       description:
-        "Search Square sales: net sales, transaction counts, discounts, or — if itemNameContains is given — units SOLD and revenue of just matching products (e.g. \"how many Grab n Go sold today at Highpoint\" -> itemNameContains: [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]). Totals, by shop, by day, by hour of day, or by item (top sellers). POS item names differ PER SHOP, not just from the kitchen catalog — e.g. Highpoint sells Grab n Go as \"GNG combo\"/\"GNG cans\" while Essendon sells individual flavors (\"Oats vanilla\", \"Chia blueberry\"), so itemNameContains should include every naming variant across shops, not just one. Read-only.",
+        "Search Square sales: net sales, transaction counts, discounts, or — if itemNameContains is given — units SOLD and revenue of just matching products (e.g. \"how many Grab n Go sold today at Highpoint\" -> itemNameContains: [\"gng\",\"chia\",\"oats\",\"yoghurt\",\"yogurt\",\"granola\"]). Totals, by shop, by day (with each shop's Uber Eats and QTR Order Ahead net sales + order count per day), by hour of day, or by item (top sellers). POS item names differ PER SHOP, not just from the kitchen catalog — e.g. Highpoint sells Grab n Go as \"GNG combo\"/\"GNG cans\" while Essendon sells individual flavors (\"Oats vanilla\", \"Chia blueberry\"), so itemNameContains should include every naming variant across shops, not just one. Read-only.",
       inputSchema: {
         shops: shopsField,
         start: startField,
@@ -1645,7 +1707,7 @@ function getServer() {
     "search_square_transactions",
     {
       description:
-        "Itemised Square transaction lookup — every individual order in a shop/date range (including today, live), each with its time, total, line items, discount, and payment type (\"Uber Eats payment\", \"card\", \"cash\", etc — an Uber Eats order is labelled by that, not by a Square tender, since Uber pays the shop, not a card/cash tender taken at register). Always calls Square directly (no saved snapshot for this level of detail), so a long range is slower than other search_* tools — for just a day's or range's Uber Eats total/order count, use search_square_sales instead (instant, reads the saved daily totals). Read-only.",
+        "Itemised Square transaction lookup — every individual order in a shop/date range (including today, live), each with its time, total, line items, discount, and payment type plus sales channel, e.g. \"Card · Order Ahead\", \"Cash · In-store\", \"Uber Eats payment\" (an Uber Eats order is labelled by that, not by a Square tender, since Uber pays the shop). Channels: Order Ahead (QTR Order Ahead app, shown with its order number), Uber Eats, In-store (Square register), Other. Filter with channel=\"order_ahead\" for just Order Ahead orders. Past dates are instant (saved snapshot store), today is live from Square. For just a day's or range's Uber Eats / Order Ahead total and order count, use search_square_sales instead (reads the saved daily totals). Read-only.",
       inputSchema: {
         shops: shopsField,
         start: startField,
@@ -1654,6 +1716,12 @@ function getServer() {
           .string()
           .optional()
           .describe('Filter to transactions whose payment type contains this (case-insensitive) — e.g. "uber" for Uber Eats only, "card", "cash". Omit for all.'),
+        channel: z
+          .string()
+          .optional()
+          .describe(
+            'Filter to one sales channel: "order_ahead" (QTR Order Ahead app), "uber" (Uber Eats), "pos" (in-store register) or "other". Omit for all. Combine with shops/start/end for e.g. "Order Ahead sales at Essendon last week".'
+          ),
         limit: limitField,
         offset: offsetField,
       },
@@ -2036,4 +2104,6 @@ function createMcpRouter() {
   return router;
 }
 
-module.exports = { createMcpRouter };
+// getSquareTransactionsData is also used by the hub's Transactions page
+// (server.js) so both show the same rows and channel labels.
+module.exports = { createMcpRouter, getSquareTransactionsData };
