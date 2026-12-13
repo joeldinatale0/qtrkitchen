@@ -121,6 +121,15 @@ function melbourneHourOf(date) {
 // the one caller that needs OPEN orders too (an order awaiting payment is
 // still something the kitchen needs to plan around).
 async function fetchSquareOrders(squareTokenEnvVar, squareLocationId, startUtc, endUtc, states = ["COMPLETED"]) {
+  // Order Ahead orders (QTR Rewards app) are created with a PICKUP
+  // fulfillment in PROPOSED state, so Square keeps them OPEN — already paid
+  // in full — until staff mark the pickup done. For the default
+  // "real sales" (COMPLETED-only) fetch, also pull OPEN orders and keep
+  // just the fully-paid Order Ahead ones, so those sales aren't missed
+  // while (or if) a pickup is never marked complete. An order is only ever
+  // in one state, so there's no double-counting once it does complete.
+  const includePaidOrderAhead = states.length === 1 && states[0] === "COMPLETED";
+  const fetchStates = includePaidOrderAhead ? ["COMPLETED", "OPEN"] : states;
   const orders = [];
   let cursor;
   do {
@@ -136,7 +145,7 @@ async function fetchSquareOrders(squareTokenEnvVar, squareLocationId, startUtc, 
             date_time_filter: {
               created_at: { start_at: startUtc.toISOString(), end_at: endUtc.toISOString() },
             },
-            state_filter: { states },
+            state_filter: { states: fetchStates },
           },
           sort: { sort_field: "CREATED_AT", sort_order: "ASC" },
         },
@@ -147,7 +156,12 @@ async function fetchSquareOrders(squareTokenEnvVar, squareLocationId, startUtc, 
     orders.push(...(data.orders || []));
     cursor = data.cursor;
   } while (cursor);
-  return orders;
+  if (!includePaidOrderAhead) return orders;
+  return orders.filter((o) => o.state !== "OPEN" || (isOrderAheadOrder(o) && isFullyPaid(o)));
+}
+
+function isFullyPaid(order) {
+  return (order.tenders || []).length > 0 && (order.net_amount_due_money?.amount ?? 0) === 0;
 }
 
 async function fetchSquareRefunds(squareTokenEnvVar, squareLocationId, beginTimeIso, endTimeIso) {
@@ -306,6 +320,86 @@ function summarizeSquareOrders(orders, cogsMap) {
 // netSales like any other order; this just picks out the subset.
 function isUberEatsOrder(order) {
   return order.source?.name === "Uber Eats";
+}
+
+// QTR Order Ahead (the qtr-rewards app — src/services/orders.ts there)
+// creates its Square orders with:
+//   source.name  = "QTR Order Ahead"            <- primary, always set
+//   reference_id = "<order number>"             (e.g. "1001")
+//   ticket_name  = "#<order number> <name>"     (e.g. "#1001 Sam")
+//   payment note = "QTR Order Ahead #<number>"  (shows on the order's tender)
+// source.name is the reliable signal. The others are fallbacks in case an
+// order's source gets lost (e.g. edited at the register): any note
+// mentioning "Order Ahead", or ticket_name starting "#<reference_id>" —
+// that pair together is what the app writes, a bare numeric reference_id
+// on its own is too generic to trust.
+const ORDER_AHEAD_SOURCE_NAME = "QTR Order Ahead";
+const ORDER_AHEAD_TEXT = /order\s*ahead/i;
+
+function isOrderAheadOrder(order) {
+  if (!order) return false;
+  if (ORDER_AHEAD_TEXT.test(order.source?.name || "")) return true;
+  if (ORDER_AHEAD_TEXT.test(order.ticket_name || "")) return true;
+  if (ORDER_AHEAD_TEXT.test(order.note || "")) return true;
+  if ((order.tenders || []).some((t) => ORDER_AHEAD_TEXT.test(t.note || ""))) return true;
+  const ref = String(order.reference_id || "").trim();
+  if (/^\d+$/.test(ref) && new RegExp(`^#${ref}\\b`).test(order.ticket_name || "")) return true;
+  return false;
+}
+
+// Where a sale came from, stored on every saved transaction
+// (square_transactions.channel). Uber is checked first — it's Square's own
+// integration tag and never overlaps with Order Ahead in practice.
+//   order_ahead — QTR Order Ahead app
+//   uber        — Uber Eats via the Square<->Uber integration
+//   pos         — rung up in-store on the Square register (no source, or
+//                 Square's own Point of Sale source)
+//   other       — anything else with a source.name (Square Online, another
+//                 integration, etc)
+const CHANNELS = ["order_ahead", "uber", "pos", "other"];
+const CHANNEL_LABELS = {
+  order_ahead: "Order Ahead",
+  uber: "Uber Eats",
+  pos: "In-store",
+  other: "Other",
+};
+const POS_SOURCE_NAMES = /^(square( point of sale| pos)?|point of sale|register)$/i;
+
+function classifyChannel(order) {
+  if (isUberEatsOrder(order)) return "uber";
+  if (isOrderAheadOrder(order)) return "order_ahead";
+  const sourceName = (order.source?.name || "").trim();
+  if (!sourceName || POS_SOURCE_NAMES.test(sourceName)) return "pos";
+  return "other";
+}
+
+// "Card · Order Ahead", "Cash · In-store", "Uber Eats payment" (the payment
+// type already says Uber, so it isn't repeated).
+function formatPaymentWithChannel(paymentType, channel) {
+  const pt = paymentType ? paymentType.charAt(0).toUpperCase() + paymentType.slice(1) : "";
+  if (channel === "uber") return pt || CHANNEL_LABELS.uber;
+  const label = CHANNEL_LABELS[channel] || CHANNEL_LABELS.other;
+  return pt ? `${pt} · ${label}` : label;
+}
+
+// Accepts "order_ahead", "order ahead", "Order Ahead", "uber eats",
+// "in-store", "instore", "pos", etc. Returns a CHANNELS value or null.
+function normalizeChannel(input) {
+  const s = String(input || "").toLowerCase().replace(/[^a-z]/g, "");
+  if (!s) return null;
+  if (s.startsWith("orderahead") || s === "oa" || s === "app") return "order_ahead";
+  if (s.startsWith("uber")) return "uber";
+  if (s === "pos" || s.startsWith("instore") || s === "register" || s === "squarepos") return "pos";
+  if (s === "other") return "other";
+  return null;
+}
+
+function summarizeOrderAheadOrders(orders) {
+  const oa = orders.filter((o) => classifyChannel(o) === "order_ahead");
+  return {
+    netSalesCents: oa.reduce((s, o) => s + (o.total_money?.amount || 0), 0),
+    orderCount: oa.length,
+  };
 }
 
 // Square itself tags some orders placed before this date as Uber Eats too
@@ -2080,6 +2174,13 @@ module.exports = {
   isUberEatsOrder,
   summarizeUberEatsOrders,
   classifyPaymentType,
+  isOrderAheadOrder,
+  classifyChannel,
+  formatPaymentWithChannel,
+  normalizeChannel,
+  summarizeOrderAheadOrders,
+  CHANNELS,
+  CHANNEL_LABELS,
   UBER_ESTIMATED_TAKE_RATE,
   UBER_EATS_TRACKING_START_DATE,
   topProductEntries,

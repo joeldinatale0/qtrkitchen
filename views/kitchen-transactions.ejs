@@ -1,0 +1,115 @@
+<%- include('partials/head', { title: "Transactions — " + shop.name + " — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <p class="muted"><a href="<%= backHref %>">&larr; <%= backLabel %></a></p>
+  <h1>Transactions — <%= shop.name %></h1>
+  <p class="subtitle">
+    Every Square sale with its payment type and where it came from:
+    <strong>Order Ahead</strong> (QTR Order Ahead app), <strong>Uber Eats</strong>,
+    <strong>In-store</strong> (Square register) or <strong>Other</strong>.
+    Past days are from the nightly saved copy; today is live from Square.
+  </p>
+
+  <form method="GET" action="/kitchen/admin/transactions" class="card" style="display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 20px;">
+    <div>
+      <label for="shop">Shop</label>
+      <select id="shop" name="shop">
+        <% shops.forEach(function(s) { %>
+          <option value="<%= s.slug %>" <%= s.slug === shop.slug ? 'selected' : '' %>><%= s.name %></option>
+        <% }) %>
+      </select>
+    </div>
+    <div>
+      <label for="from">From</label>
+      <input type="date" id="from" name="from" value="<%= fromDate %>" max="<%= maxDate %>" />
+    </div>
+    <div>
+      <label for="to">To</label>
+      <input type="date" id="to" name="to" value="<%= toDate %>" max="<%= maxDate %>" />
+    </div>
+    <div>
+      <label for="channel">Channel</label>
+      <select id="channel" name="channel">
+        <option value="" <%= !channel ? 'selected' : '' %>>All channels</option>
+        <% channels.forEach(function(c) { %>
+          <option value="<%= c.value %>" <%= c.value === channel ? 'selected' : '' %>><%= c.label %></option>
+        <% }) %>
+      </select>
+    </div>
+    <% if (backLabel !== 'Admin') { %><input type="hidden" name="from_shop" value="1" /><% } %>
+    <div>
+      <button class="btn btn-small" type="submit">Show</button>
+    </div>
+  </form>
+
+  <% if (loadError) { %><p class="error"><%= loadError %></p><% } %>
+  <% errors.forEach(function(e) { %><p class="error"><%= e %></p><% }) %>
+
+  <p class="muted" style="margin-top: 0;">
+    <%= formatDate(fromDate) %><%= fromDate !== toDate ? ' to ' + formatDate(toDate) : '' %> —
+    <%= totalRows %> transaction<%= totalRows === 1 ? '' : 's' %>, $<%= (totalCents / 100).toFixed(2) %>
+  </p>
+
+  <% if (totalRows > 0) { %>
+    <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 20px;">
+      <div class="card" style="flex: 1; min-width: 260px;">
+        <p class="item-name" style="margin-bottom: 8px;">By channel</p>
+        <table>
+          <thead><tr><th>Channel</th><th>Orders</th><th>Net sales</th></tr></thead>
+          <tbody>
+            <% summary.forEach(function(s) { %>
+              <tr><td><%= s[0] %></td><td class="muted"><%= s[1].count %></td><td>$<%= (s[1].cents / 100).toFixed(2) %></td></tr>
+            <% }) %>
+          </tbody>
+        </table>
+      </div>
+      <% if (byDay.length > 1 || channel === 'order_ahead') { %>
+        <div class="card" style="flex: 2; min-width: 320px; overflow-x: auto;">
+          <p class="item-name" style="margin-bottom: 8px;">By day</p>
+          <table>
+            <thead><tr><th>Date</th><th>Orders</th><th>Net sales</th><th>Order Ahead</th><th>Uber Eats</th></tr></thead>
+            <tbody>
+              <% byDay.forEach(function(d) { %>
+                <tr>
+                  <td><%= formatDate(d.day) %></td>
+                  <td class="muted"><%= d.count %></td>
+                  <td>$<%= (d.cents / 100).toFixed(2) %></td>
+                  <td><%= d.oaCount %> · $<%= (d.oaCents / 100).toFixed(2) %></td>
+                  <td class="muted"><%= d.uberCount %> · $<%= (d.uberCents / 100).toFixed(2) %></td>
+                </tr>
+              <% }) %>
+            </tbody>
+          </table>
+        </div>
+      <% } %>
+    </div>
+
+    <div class="card" style="overflow-x: auto;">
+      <table>
+        <thead><tr><th>Time</th><th>Total</th><th>Payment</th><th>Items</th><th>Discount</th></tr></thead>
+        <tbody>
+          <% rows.forEach(function(r) { %>
+            <tr>
+              <td class="muted" style="white-space: nowrap;"><%= r.dateTime %></td>
+              <td>$<%= (r.totalCents / 100).toFixed(2) %></td>
+              <td style="white-space: nowrap;">
+                <% if (r.channel === 'order_ahead') { %><strong><%= r.label %></strong><%= r.orderAheadNumber ? ' #' + r.orderAheadNumber : '' %><% } else { %><%= r.label %><% } %>
+              </td>
+              <td><%= r.items %></td>
+              <td class="muted"><%= r.discountCents ? '$' + (r.discountCents / 100).toFixed(2) : '' %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+      <% if (totalRows > rows.length) { %>
+        <p class="muted">Showing the most recent <%= rows.length %> of <%= totalRows %> — narrow the date range to see the rest.</p>
+      <% } %>
+    </div>
+  <% } else if (!loadError) { %>
+    <div class="card"><p class="muted" style="margin: 0;">No transactions found for that shop, range and channel.</p></div>
+  <% } %>
+</div>
+
+</body>
+</html>

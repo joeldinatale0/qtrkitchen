@@ -725,6 +725,20 @@ db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('eod_cash_di
 // (those are for shops whose Uber orders DON'T flow through Square).
 ensureColumn("square_daily_totals", "uber_eats_net_sales_cents", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("square_daily_totals", "uber_eats_order_count", "INTEGER NOT NULL DEFAULT 0");
+// QTR Order Ahead (qtr-rewards app) sales, broken out the same way as Uber
+// Eats above — see isOrderAheadOrder/classifyChannel in shop-reports.js.
+// Already included in net_sales_cents.
+ensureColumn("square_daily_totals", "order_ahead_net_sales_cents", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("square_daily_totals", "order_ahead_order_count", "INTEGER NOT NULL DEFAULT 0");
+// Where each saved transaction came from: 'order_ahead', 'uber', 'pos'
+// (in-store register) or 'other'. NULL only on rows saved before this
+// column existed and not yet re-snapshotted (see backfillChannels in
+// snapshot-jobs.js, which re-pulls the last 90 days once).
+ensureColumn("square_transactions", "channel", "TEXT");
+// The Order Ahead app's own order number (Square reference_id), so a saved
+// Order Ahead sale can be matched to the customer's order — NULL otherwise.
+ensureColumn("square_transactions", "order_ahead_number", "TEXT");
+db.exec("CREATE INDEX IF NOT EXISTS idx_square_transactions_shop_channel_date ON square_transactions(shop_slug, channel, date)");
 // stock_checks already existed (from the brief numeric-par version of this
 // feature) before "notes" was added to its CREATE TABLE statement above —
 // CREATE TABLE IF NOT EXISTS won't retrofit a column onto an existing

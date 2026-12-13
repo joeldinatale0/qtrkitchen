@@ -25,12 +25,18 @@ const {
   fetchTandaUsers,
   UBER_EATS_TRACKING_START_DATE,
   UBER_ESTIMATED_TAKE_RATE,
+  CHANNELS,
+  CHANNEL_LABELS,
+  normalizeChannel,
+  formatPaymentWithChannel,
 } = require("./shop-reports");
-const { createMcpRouter } = require("./mcp-server");
+const { createMcpRouter, getSquareTransactionsData } = require("./mcp-server");
 const {
   runNightlySnapshotIfDue,
   runBackfill,
   getBackfillStatus,
+  runChannelBackfill,
+  getChannelBackfillStatus,
   getDataHealth,
   listSalariedRates,
   setSalariedRate,
@@ -541,6 +547,18 @@ setInterval(sendCookieBakeListIfDue, 1000 * 60 * 60);
 setInterval(() => runNightlySnapshotIfDue(db, sendEmail, DAILY_REPORT_EMAIL_TO), 1000 * 60 * 10);
 setInterval(() => runPayRateRefreshIfDue(db), 1000 * 60 * 10);
 setInterval(() => runLoyaltyNightlyIfDue(db), 1000 * 60 * 10);
+// One-off: tag the last 90 days of saved Square transactions with their
+// channel (Order Ahead / Uber Eats / in-store) and fill in the daily Order
+// Ahead totals. Does nothing once it has completed cleanly (app_settings
+// flag) — see runChannelBackfill in snapshot-jobs.js. Delayed a minute so
+// it doesn't compete with startup.
+setTimeout(() => {
+  runChannelBackfill(db)
+    .then((r) => {
+      if (r.started) console.log(`Channel backfill: ${r.progress.done}/${r.progress.total} shop-days, ${r.progress.errors.length} error(s)`);
+    })
+    .catch((err) => console.error("Channel backfill failed:", err.message));
+}, 60 * 1000);
 sendDailyBackupIfDue();
 sendWeeklySummaryIfDue();
 sendDailyShopReportsIfDue();
@@ -1858,7 +1876,8 @@ function getUberSalesViewData(reportingSlug, fromDate, toDate) {
 
   const rows = db
     .prepare(
-      `SELECT date, net_sales_cents, uber_eats_net_sales_cents, uber_eats_order_count
+      `SELECT date, net_sales_cents, uber_eats_net_sales_cents, uber_eats_order_count,
+              order_ahead_net_sales_cents, order_ahead_order_count
        FROM square_daily_totals WHERE shop_slug = ? AND date >= ?
        ORDER BY date DESC LIMIT 60`
     )
@@ -1905,6 +1924,88 @@ app.get("/kitchen/shop/:slug/uber-sales", requireAuth, requireRole("kitchen"), (
     shops: [],
     pageAction: `/kitchen/shop/${shop.slug}/uber-sales`,
     ...data,
+  });
+});
+
+// Transactions lookup — every Square sale for a shop over a date range,
+// each labelled with payment type + channel ("Card · Order Ahead",
+// "Cash · In-store", "Uber Eats payment"), filterable by channel. Past days
+// come from square_transactions (saved nightly), today is live from Square
+// — same data as the search_square_transactions MCP tool. Works from the
+// admin hub (shop picker) and from each shop's hub (?shop= preset).
+const TRANSACTIONS_MAX_DAYS = 92;
+app.get("/kitchen/admin/transactions", requireAuth, requireRole("kitchen"), async (req, res) => {
+  const shops = Object.entries(SHOP_INTEGRATIONS).map(([slug, config]) => ({
+    slug: slug === "quartertwo" ? "mooneeponds" : slug,
+    name: config.displayName,
+  }));
+  const requested = req.query.shop === "quartertwo" ? "mooneeponds" : req.query.shop;
+  const shop = shops.find((s) => s.slug === requested) || shops[0];
+  const today = melbourneDateString();
+  const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || "");
+  let toDate = isDate(req.query.to) && req.query.to <= today ? req.query.to : today;
+  let fromDate = isDate(req.query.from) ? req.query.from : toDate;
+  if (fromDate > toDate) [fromDate, toDate] = [toDate, fromDate];
+  if (fromDate < addDays(toDate, -(TRANSACTIONS_MAX_DAYS - 1))) fromDate = addDays(toDate, -(TRANSACTIONS_MAX_DAYS - 1));
+  const channel = normalizeChannel(req.query.channel);
+
+  let rows = [];
+  let errors = {};
+  let note = "";
+  let loadError = null;
+  try {
+    ({ rows, errors, note } = await getSquareTransactionsData([shop.slug], fromDate, toDate, channel));
+  } catch (err) {
+    loadError = err.message;
+  }
+  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const channelLabel = (c) => (c ? CHANNEL_LABELS[c] || c : "Not yet tagged");
+  const summary = {};
+  for (const r of rows) {
+    const key = channelLabel(r.channel);
+    if (!summary[key]) summary[key] = { count: 0, cents: 0 };
+    summary[key].count += 1;
+    summary[key].cents += r.totalCents;
+  }
+  // Per-day Order Ahead / Uber Eats counts for the range, from the same rows.
+  const byDay = {};
+  const melbourneDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Melbourne" });
+  for (const r of rows) {
+    const day = melbourneDay.format(new Date(r.createdAt));
+    if (!byDay[day]) byDay[day] = { day, count: 0, cents: 0, oaCount: 0, oaCents: 0, uberCount: 0, uberCents: 0 };
+    byDay[day].count += 1;
+    byDay[day].cents += r.totalCents;
+    if (r.channel === "order_ahead") {
+      byDay[day].oaCount += 1;
+      byDay[day].oaCents += r.totalCents;
+    } else if (r.channel === "uber") {
+      byDay[day].uberCount += 1;
+      byDay[day].uberCents += r.totalCents;
+    }
+  }
+
+  res.render("kitchen-transactions", {
+    shops,
+    shop,
+    fromDate,
+    toDate,
+    maxDate: today,
+    channel,
+    channels: CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABELS[c] })),
+    rows: rows.slice(0, 1000).map((r) => ({
+      ...r,
+      label: r.channel ? formatPaymentWithChannel(r.paymentType, r.channel) : r.paymentType,
+    })),
+    totalRows: rows.length,
+    totalCents: rows.reduce((s, r) => s + r.totalCents, 0),
+    summary: Object.entries(summary).sort((a, b) => b[1].cents - a[1].cents),
+    byDay: Object.values(byDay).sort((a, b) => b.day.localeCompare(a.day)),
+    errors: Object.values(errors),
+    note,
+    loadError,
+    backHref: req.query.from_shop ? `/kitchen/shop/${shop.slug}` : "/kitchen",
+    backLabel: req.query.from_shop ? shop.name : "Admin",
   });
 });
 
@@ -2252,6 +2353,21 @@ app.post("/kitchen/admin/data-health/backfill", requireAuth, requireRole("kitche
 
 app.get("/kitchen/admin/data-health/backfill-status", requireAuth, requireRole("kitchen"), (req, res) => {
   res.json(getBackfillStatus());
+});
+
+// Re-run the 90-day Order Ahead/Uber/in-store channel backfill by hand
+// (it normally runs once on its own after deploy). Returns immediately;
+// poll channel-backfill-status for progress.
+app.post("/kitchen/admin/data-health/channel-backfill", requireAuth, requireRole("kitchen"), (req, res) => {
+  const days = Math.min(Math.max(Number(req.body.days) || 90, 1), 400);
+  const status = getChannelBackfillStatus();
+  if (status.inProgress) return res.json({ started: false, alreadyRunning: true });
+  runChannelBackfill(db, { days, force: true }).catch((err) => console.error("Channel backfill failed:", err.message));
+  res.json({ started: true, days });
+});
+
+app.get("/kitchen/admin/data-health/channel-backfill-status", requireAuth, requireRole("kitchen"), (req, res) => {
+  res.json(getChannelBackfillStatus());
 });
 
 // Read-only audit: saved Tanda labour snapshot vs a fresh live Tanda pull,

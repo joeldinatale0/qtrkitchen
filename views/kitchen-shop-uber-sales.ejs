@@ -32,7 +32,7 @@
     <div class="card">
       <table>
         <thead>
-          <tr><th>Date</th><th>Total Sales</th><th>Uber Sales</th><th>Uber %</th><th>Orders</th><th>Est. Payout</th></tr>
+          <tr><th>Date</th><th>Total Sales</th><th>Uber Sales</th><th>Uber %</th><th>Orders</th><th>Est. Payout</th><th>Order Ahead</th></tr>
         </thead>
         <tbody>
           <% rows.forEach(function(r) { %>
@@ -43,6 +43,7 @@
               <td class="muted"><%= r.net_sales_cents > 0 ? ((r.uber_eats_net_sales_cents / r.net_sales_cents) * 100).toFixed(1) + '%' : 'n/a' %></td>
               <td class="muted"><%= r.uber_eats_order_count %></td>
               <td class="muted">$<%= ((r.uber_eats_net_sales_cents / 100) * (1 - uberTakeRate)).toFixed(2) %></td>
+              <td class="muted"><%= r.order_ahead_order_count %> · $<%= (r.order_ahead_net_sales_cents / 100).toFixed(2) %></td>
             </tr>
           <% }) %>
         </tbody>

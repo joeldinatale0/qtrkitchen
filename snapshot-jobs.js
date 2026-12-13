@@ -18,6 +18,7 @@ const {
   fetchSquareRefunds,
   isUberEatsOrder,
   classifyPaymentType,
+  classifyChannel,
   UBER_EATS_TRACKING_START_DATE,
   fetchTandaDepartmentIds,
   fetchTandaShifts,
@@ -53,7 +54,10 @@ function addDaysISO(dateStr, days) {
 
 // ---------- Snapshot writers ----------
 
-async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
+// opts.preserveSource keeps an already-saved day's 'live'/'backfilled'
+// marker (used by the channel backfill, which re-pulls days that were
+// already saved); opts.skipRewards skips the QTR Rewards send.
+async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill, opts = {}) {
   const config = SHOP_INTEGRATIONS[shopSlug];
   if (!config) throw new Error(`No Square integration for ${shopSlug}`);
   if (!process.env[config.squareTokenEnvVar]) throw new Error(`${config.squareTokenEnvVar} is missing`);
@@ -68,6 +72,8 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
   let discountsCents = 0;
   let uberEatsNetSalesCents = 0;
   let uberEatsOrderCount = 0;
+  let orderAheadNetSalesCents = 0;
+  let orderAheadOrderCount = 0;
   const itemMap = {};
   const hourMap = {};
   const itemHourMap = {};
@@ -93,6 +99,11 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
       uberEatsNetSalesCents += totalCents;
       uberEatsOrderCount += 1;
     }
+    const channel = classifyChannel(order);
+    if (channel === "order_ahead") {
+      orderAheadNetSalesCents += totalCents;
+      orderAheadOrderCount += 1;
+    }
 
     const orderItems = (order.line_items || []).map((li) => ({
       name: (li.name || "").trim(),
@@ -107,6 +118,8 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
       discountCents: discCents,
       paymentType: classifyPaymentType(order),
       isUber: taggedUber,
+      channel,
+      orderAheadNumber: channel === "order_ahead" ? order.reference_id || null : null,
       itemsJson: JSON.stringify(orderItems),
     });
 
@@ -150,11 +163,16 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
   const grossSalesCents = netSalesCents + discountsCents;
 
   const tx = db.transaction(() => {
+    const existing = opts.preserveSource
+      ? db.prepare("SELECT source FROM square_daily_totals WHERE shop_slug = ? AND date = ?").get(shopSlug, dateStr)
+      : null;
+    const source = existing ? existing.source : isBackfill ? "backfilled" : "live";
     db.prepare("DELETE FROM square_daily_totals WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
     db.prepare(
       `INSERT INTO square_daily_totals
-         (shop_slug, date, gross_sales_cents, net_sales_cents, discounts_cents, refunds_cents, transaction_count, source, uber_eats_net_sales_cents, uber_eats_order_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (shop_slug, date, gross_sales_cents, net_sales_cents, discounts_cents, refunds_cents, transaction_count, source,
+          uber_eats_net_sales_cents, uber_eats_order_count, order_ahead_net_sales_cents, order_ahead_order_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       shopSlug,
       dateStr,
@@ -163,9 +181,11 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
       discountsCents,
       refundsCents,
       orders.length,
-      isBackfill ? "backfilled" : "live",
+      source,
       uberEatsNetSalesCents,
-      uberEatsOrderCount
+      uberEatsOrderCount,
+      orderAheadNetSalesCents,
+      orderAheadOrderCount
     );
 
     db.prepare("DELETE FROM square_item_sales WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
@@ -199,18 +219,18 @@ async function snapshotSquareDay(db, shopSlug, dateStr, isBackfill) {
     db.prepare("DELETE FROM square_transactions WHERE shop_slug = ? AND date = ?").run(shopSlug, dateStr);
     const insertTx = db.prepare(
       `INSERT INTO square_transactions
-         (shop_slug, order_id, date, created_at, total_cents, discount_cents, payment_type, is_uber_eats, items_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (shop_slug, order_id, date, created_at, total_cents, discount_cents, payment_type, is_uber_eats, channel, order_ahead_number, items_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const t of transactionRows) {
-      insertTx.run(shopSlug, t.orderId, dateStr, t.createdAt, t.totalCents, t.discountCents, t.paymentType, t.isUber ? 1 : 0, t.itemsJson);
+      insertTx.run(shopSlug, t.orderId, dateStr, t.createdAt, t.totalCents, t.discountCents, t.paymentType, t.isUber ? 1 : 0, t.channel, t.orderAheadNumber, t.itemsJson);
     }
   });
   tx();
 
   // Loyalty: send this day's card payments to QTR Rewards. Never throws,
   // and does nothing unless QTR_REWARDS_URL/QTR_REWARDS_API_KEY are set.
-  await sendSalesToRewards(shopSlug, dateStr, orders, isUberEatsOrder);
+  if (!opts.skipRewards) await sendSalesToRewards(shopSlug, dateStr, orders, isUberEatsOrder);
 }
 
 function getSalariedRatesByUserId(db) {
@@ -734,6 +754,72 @@ function getBackfillStatus() {
   return { inProgress: backfillInProgress, progress: backfillProgress };
 }
 
+// ---------- One-off channel backfill (Order Ahead / Uber / in-store) ----------
+
+// square_transactions.channel and square_daily_totals.order_ahead_* were
+// added after months of days were already saved. This re-pulls the last
+// CHANNEL_BACKFILL_DAYS days of Square orders only (no Tanda, no QTR
+// Rewards send) for every reporting shop and rewrites those days' square_*
+// rows, so every saved transaction gets a channel and every daily total
+// gets its Order Ahead figures. It also picks up paid Order Ahead orders
+// still OPEN in Square, which the old COMPLETED-only fetch missed, and
+// re-saves that day's report snapshot so net sales stay consistent.
+//
+// Runs once automatically shortly after startup (app_settings flag
+// 'channel_backfill_done_v1'); a failed day is logged and retried on the
+// next startup instead of marking the whole thing done.
+const CHANNEL_BACKFILL_DAYS = 90;
+const CHANNEL_BACKFILL_FLAG = "channel_backfill_done_v1";
+let channelBackfillInProgress = false;
+let channelBackfillProgress = null;
+
+async function runChannelBackfill(db, { days = CHANNEL_BACKFILL_DAYS, force = false, shopSlugs = REPORTING_SHOP_SLUGS } = {}) {
+  if (channelBackfillInProgress) return { started: false, alreadyRunning: true };
+  if (!force && db.prepare("SELECT value FROM app_settings WHERE key = ?").get(CHANNEL_BACKFILL_FLAG)) {
+    return { started: false, alreadyDone: true };
+  }
+  channelBackfillInProgress = true;
+  const todayStr = todayMelbourneStr();
+  channelBackfillProgress = { total: days * shopSlugs.length, done: 0, startedAt: new Date().toISOString(), finishedAt: null, errors: [] };
+  try {
+    for (const slug of shopSlugs) {
+      const config = SHOP_INTEGRATIONS[slug];
+      if (!config || !process.env[config.squareTokenEnvVar]) {
+        channelBackfillProgress.errors.push(`${slug}: Square token missing`);
+        channelBackfillProgress.done += days;
+        continue;
+      }
+      for (let i = 1; i <= days; i++) {
+        const dateStr = addDaysISO(todayStr, -i);
+        try {
+          await snapshotSquareDay(db, slug, dateStr, true, { preserveSource: true, skipRewards: true });
+          try {
+            saveReportSnapshot(db, slug, dateStr);
+          } catch (err) {
+            // No Tanda data saved for that day — nothing to rebuild.
+          }
+        } catch (err) {
+          channelBackfillProgress.errors.push(`${slug} ${dateStr}: ${err.message}`);
+        }
+        channelBackfillProgress.done++;
+      }
+    }
+    if (channelBackfillProgress.errors.length === 0) {
+      db.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)").run(CHANNEL_BACKFILL_FLAG, new Date().toISOString());
+    } else {
+      console.error(`Channel backfill finished with ${channelBackfillProgress.errors.length} error(s):`, channelBackfillProgress.errors.slice(0, 10).join("; "));
+    }
+  } finally {
+    channelBackfillInProgress = false;
+    channelBackfillProgress.finishedAt = new Date().toISOString();
+  }
+  return { started: true, progress: channelBackfillProgress };
+}
+
+function getChannelBackfillStatus() {
+  return { inProgress: channelBackfillInProgress, progress: channelBackfillProgress };
+}
+
 // ---------- Reads (the "instant" reporting path) ----------
 
 function readSquareDailyTotals(db, shopSlugs, start, end) {
@@ -778,11 +864,17 @@ function readSquareUberItemSales(db, shopSlugs, start, end) {
     .all(...shopSlugs, start, end);
 }
 
-function readSquareTransactions(db, shopSlugs, start, end) {
+// channel (optional) is a CHANNELS value from shop-reports.js. Rows saved
+// before the channel column existed have channel NULL until the channel
+// backfill re-saves them — an Uber one is still recognisable from
+// is_uber_eats, so that's filled in here; anything else stays null.
+function readSquareTransactions(db, shopSlugs, start, end, channel = null) {
   const placeholders = shopSlugs.map(() => "?").join(",");
-  return db
+  const rows = db
     .prepare(`SELECT * FROM square_transactions WHERE shop_slug IN (${placeholders}) AND date >= ? AND date <= ? ORDER BY created_at`)
-    .all(...shopSlugs, start, end);
+    .all(...shopSlugs, start, end)
+    .map((r) => ({ ...r, channel: r.channel || (r.is_uber_eats ? "uber" : null) }));
+  return channel ? rows.filter((r) => r.channel === channel) : rows;
 }
 
 function readTandaShiftsSaved(db, shopSlugs, start, end) {
@@ -1087,6 +1179,8 @@ module.exports = {
   runNightlySnapshotIfDue,
   runBackfill,
   getBackfillStatus,
+  runChannelBackfill,
+  getChannelBackfillStatus,
   readSquareDailyTotals,
   readSquareItemSales,
   readSquareHourlySales,
