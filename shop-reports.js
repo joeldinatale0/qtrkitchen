@@ -121,15 +121,18 @@ function melbourneHourOf(date) {
 // the one caller that needs OPEN orders too (an order awaiting payment is
 // still something the kitchen needs to plan around).
 async function fetchSquareOrders(squareTokenEnvVar, squareLocationId, startUtc, endUtc, states = ["COMPLETED"]) {
-  // Order Ahead orders (QTR Rewards app) are created with a PICKUP
+  // Pickup orders (Uber Eats, QTR Order Ahead) arrive with a PICKUP
   // fulfillment in PROPOSED state, so Square keeps them OPEN — already paid
-  // in full — until staff mark the pickup done. For the default
-  // "real sales" (COMPLETED-only) fetch, also pull OPEN orders and keep
-  // just the fully-paid Order Ahead ones, so those sales aren't missed
-  // while (or if) a pickup is never marked complete. An order is only ever
-  // in one state, so there's no double-counting once it does complete.
-  const includePaidOrderAhead = states.length === 1 && states[0] === "COMPLETED";
-  const fetchStates = includePaidOrderAhead ? ["COMPLETED", "OPEN"] : states;
+  // in full — until staff mark the pickup done, which often never happens.
+  // Square's own dashboard counts them as sales because they're paid
+  // (confirmed 17 Dec 2026: Quarter Two had 3 paid-but-OPEN Uber Eats
+  // orders, $104.90, exactly the gap between the hub and Square). So for
+  // the default "real sales" (COMPLETED-only) fetch, also pull OPEN orders
+  // and keep every fully-paid one. Unpaid open tickets (saved tabs, orders
+  // still being rung up) stay out. An order is only ever in one state, so
+  // there's no double-counting once it does complete.
+  const includePaidOpen = states.length === 1 && states[0] === "COMPLETED";
+  const fetchStates = includePaidOpen ? ["COMPLETED", "OPEN"] : states;
   const orders = [];
   let cursor;
   do {
@@ -156,8 +159,8 @@ async function fetchSquareOrders(squareTokenEnvVar, squareLocationId, startUtc, 
     orders.push(...(data.orders || []));
     cursor = data.cursor;
   } while (cursor);
-  if (!includePaidOrderAhead) return orders;
-  return orders.filter((o) => o.state !== "OPEN" || (isOrderAheadOrder(o) && isFullyPaid(o)));
+  if (!includePaidOpen) return orders;
+  return orders.filter((o) => o.state !== "OPEN" || isFullyPaid(o));
 }
 
 function isFullyPaid(order) {
