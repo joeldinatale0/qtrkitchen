@@ -1,0 +1,63 @@
+<%- include('partials/head', { title: "Confirm Order — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="eod-page">
+  <div class="eod-card">
+    <div class="eod-head">
+      <div class="eod-logo">
+        <div class="mark"></div>
+        <div class="wordmark">Coffee<br>QTR</div>
+      </div>
+      <span class="eod-pill"><%= currentUser.name %></span>
+    </div>
+
+    <h1 class="eod-title">Confirm Order</h1>
+    <p class="muted"><%= formatDate(orderDate) %> — <%= currentStaffMember.name %></p>
+    <p class="subtitle">Check the counts below and adjust any order quantity if needed, then confirm.</p>
+
+    <form method="POST" action="/warehouse-order/confirm" class="wh-form-pad-bottom">
+      <input type="hidden" name="order_date" value="<%= orderDate %>" />
+      <input type="hidden" name="item_ids" value="<%= itemIds %>" />
+
+      <% categories.forEach(function(cat) { %>
+        <h2><%= cat.label %></h2>
+        <div class="card">
+          <% cat.rows.forEach(function(r) { %>
+            <div class="wh-item-row">
+              <div>
+                <div class="wh-item-name"><%= r.item.name %></div>
+                <div class="wh-item-meta">
+                  / <%= r.item.unit %>
+                  <% if (!r.isAsNeeded) { %>
+                    &mdash; par <%= r.item.par_level %>, on hand <%= r.onHand !== null ? r.onHand : '—' %>
+                  <% } %>
+                </div>
+              </div>
+              <div class="wh-item-input">
+                <% if (!r.isAsNeeded && r.onHand !== null) { %>
+                  <input type="hidden" name="onhand_<%= r.item.id %>" value="<%= r.onHand %>" />
+                <% } %>
+                <label class="muted" style="margin-bottom: 4px;">Order qty</label>
+                <input
+                  type="number"
+                  inputmode="numeric"
+                  min="0"
+                  step="1"
+                  name="qty_<%= r.item.id %>"
+                  value="<%= r.orderQty %>"
+                />
+              </div>
+            </div>
+          <% }) %>
+        </div>
+      <% }) %>
+
+      <div class="wh-sticky-submit no-print">
+        <button class="btn btn-eod" type="submit">Confirm Order</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+</body>
+</html>

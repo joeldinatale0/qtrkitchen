@@ -862,3 +862,139 @@ table td {
     font-size: 32px;
   }
 }
+
+/* ---------- Roasting Warehouse Order ---------- */
+
+.wh-banner {
+  background: var(--qtr-baby-blue);
+  color: var(--qtr-burgundy);
+  border-radius: 6px;
+  padding: 12px 18px;
+  margin-bottom: 24px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.wh-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--qtr-baby-blue);
+}
+
+.wh-item-row:last-child {
+  border-bottom: none;
+}
+
+.wh-item-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--qtr-burgundy);
+}
+
+.wh-item-meta {
+  font-size: 13px;
+  opacity: 0.6;
+  margin-top: 2px;
+}
+
+.wh-item-input {
+  flex-shrink: 0;
+}
+
+.wh-item-input input[type="number"] {
+  width: 84px;
+  font-size: 1.3rem;
+  padding: 12px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px solid var(--qtr-baby-blue);
+}
+
+.wh-item-input input[type="number"]:focus {
+  outline: 2px solid var(--qtr-burgundy);
+}
+
+.wh-qty-display {
+  display: block;
+  width: 84px;
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--qtr-burgundy);
+  text-align: center;
+  background: var(--qtr-cream);
+  border: 1px solid var(--qtr-baby-blue);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.wh-onhand-display {
+  display: block;
+  min-width: 64px;
+  text-align: center;
+  color: var(--qtr-burgundy);
+  opacity: 0.75;
+}
+
+/* position: fixed (not sticky) so the Submit button stays reachable at the
+   bottom of the screen the whole time staff are scrolling through a long
+   item list, not just once they reach the end of the page. */
+.wh-sticky-submit {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  background: var(--qtr-cream);
+  border-top: 2px solid var(--qtr-burgundy);
+  padding: 14px 16px;
+  text-align: center;
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.wh-sticky-submit .btn {
+  width: 100%;
+  max-width: 420px;
+  font-size: 16px;
+  padding: 16px;
+}
+
+.wh-form-pad-bottom {
+  padding-bottom: 96px;
+}
+
+.wh-order-table th,
+.wh-order-table td {
+  text-align: left;
+}
+
+.wh-order-table td.wh-num,
+.wh-order-table th.wh-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.wh-category-row td {
+  padding-top: 20px;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--qtr-burgundy);
+  border-bottom: 1px solid var(--qtr-baby-blue);
+}
+
+.wh-subtotal-row td {
+  padding-top: 14px;
+  font-weight: 700;
+  font-size: 16px;
+  border-bottom: none;
+}
+
+@media (max-width: 640px) {
+  .wh-item-row {
+    align-items: flex-start;
+  }
+}

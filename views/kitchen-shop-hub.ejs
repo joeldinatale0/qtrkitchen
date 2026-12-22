@@ -45,6 +45,20 @@
       <span class="item-name">Current COGS</span>
       <a class="btn btn-small" href="/kitchen/shop/<%= shop.slug %>/cogs">Open</a>
     </div>
+    <% if (shop.slug === 'essendon' || shop.slug === 'highpoint') { %>
+      <div class="item-row">
+        <span class="item-name">Food Menu Prices</span>
+        <a class="btn btn-small" href="/kitchen/shop/<%= shop.slug %>/food-menu-prices">Open</a>
+      </div>
+      <div class="item-row">
+        <span class="item-name">Roasting Warehouse Orders</span>
+        <a class="btn btn-small" href="/kitchen/shop/<%= shop.slug %>/warehouse-orders">Open</a>
+      </div>
+      <div class="item-row">
+        <span class="item-name">Warehouse Items (par &amp; price)</span>
+        <a class="btn btn-small" href="/kitchen/warehouse-items?shop=<%= shop.slug %>">Open</a>
+      </div>
+    <% } %>
   </div>
 </div>
 

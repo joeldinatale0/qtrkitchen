@@ -1,0 +1,64 @@
+<%- include('partials/head', { title: "Warehouse Items — " + shop.name }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <p class="muted"><a href="/kitchen/warehouse-items">&larr; All stores</a></p>
+  <h1>Warehouse Items — <%= shop.name %></h1>
+  <p class="subtitle">
+    Edit name, unit, par level (every day — the same par applies all week) and ex-GST price. Par 0 marks an
+    "Order As Needed" item (no on-hand count, just an add-to-order quantity on the shop screen). Tick Delete
+    and save to remove an item for good.
+  </p>
+
+  <% if (saved) { %>
+    <div class="success-banner">Saved.</div>
+  <% } %>
+
+  <form method="POST" action="/kitchen/warehouse-items/<%= shop.slug %>">
+    <% categories.forEach(function(cat) { %>
+      <h2><%= cat.label %></h2>
+      <div class="card">
+        <% cat.items.forEach(function(item) { %>
+          <div class="admin-item-row">
+            <input type="text" name="name_<%= item.id %>" value="<%= item.name %>" class="admin-item-name" />
+            <input type="text" name="unit_<%= item.id %>" value="<%= item.unit %>" class="admin-item-unit" placeholder="unit" />
+            <input type="number" min="0" step="1" name="par_<%= item.id %>" value="<%= item.par_level %>" class="admin-item-par" title="Par level (0 = Order As Needed)" />
+            <input type="number" min="0" step="0.01" name="price_<%= item.id %>" value="<%= (item.price_cents / 100).toFixed(2) %>" class="admin-item-price" placeholder="price ex GST" />
+            <select name="category_<%= item.id %>" class="admin-item-shop">
+              <% categoryOrder.forEach(function(key) { %>
+                <option value="<%= key %>" <%= item.category === key ? 'selected' : '' %>><%= categoryLabels[key] %></option>
+              <% }) %>
+            </select>
+            <label style="display:inline-flex; align-items:center; gap:4px; margin:0; text-transform:none; font-size:13px;">
+              <input type="checkbox" name="delete_<%= item.id %>" value="1" style="width:auto;" /> Delete
+            </label>
+          </div>
+        <% }) %>
+        <% if (cat.items.length === 0) { %>
+          <p class="muted">No items in this category yet.</p>
+        <% } %>
+      </div>
+    <% }) %>
+
+    <button class="btn btn-filled" type="submit">Save Changes</button>
+  </form>
+
+  <h2 style="margin-top: 40px;">Add Item</h2>
+  <div class="card">
+    <form method="POST" action="/kitchen/warehouse-items/<%= shop.slug %>/add" class="toolbar" style="margin-bottom: 0;">
+      <input type="text" name="name" placeholder="New item name" required style="flex: 1; min-width: 160px;" />
+      <input type="text" name="unit" placeholder="Unit (ea, box, bag...)" style="width: 130px;" />
+      <input type="number" min="0" step="1" name="par_level" placeholder="Par (0 = as needed)" style="width: 160px;" />
+      <input type="number" min="0" step="0.01" name="price" placeholder="Price ex GST" style="width: 130px;" />
+      <select name="category" style="width: 190px;">
+        <% categoryOrder.forEach(function(key) { %>
+          <option value="<%= key %>"><%= categoryLabels[key] %></option>
+        <% }) %>
+      </select>
+      <button class="btn btn-small" type="submit">Add Item</button>
+    </form>
+  </div>
+</div>
+
+</body>
+</html>

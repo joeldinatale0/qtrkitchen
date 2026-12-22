@@ -13,6 +13,9 @@
     <a class="store-tile" href="/order/grab-n-go/select-date">Grab n Go</a>
     <a class="store-tile" href="/stock-check">Stock Check</a>
     <a class="store-tile" href="/eod-cash">EOD Cash</a>
+    <% if (currentUser.slug === 'essendon' || currentUser.slug === 'highpoint') { %>
+      <a class="store-tile" href="/warehouse-order">Roasting Warehouse Order</a>
+    <% } %>
   </div>
 </div>
 

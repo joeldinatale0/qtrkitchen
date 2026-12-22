@@ -1,0 +1,55 @@
+<%- include('partials/head', { title: "Food Menu Prices — " + shop.name }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <p class="muted"><a href="/kitchen/shop/<%= shop.slug %>">&larr; <%= shop.name %></a></p>
+  <h1>Food Menu Prices</h1>
+  <p class="subtitle">
+    <%= shop.name %>. What customers pay on weekdays; the weekend price (+10%) is worked out for you.
+    Changing a price here doesn't change it in Square.
+  </p>
+
+  <% if (saved) { %>
+    <div class="success-banner">Saved.</div>
+  <% } %>
+  <% if (error) { %>
+    <p class="error">Every item needs a name and a price above $0. Anything missing one wasn't saved.</p>
+  <% } %>
+
+  <form method="POST" action="/kitchen/shop/<%= shop.slug %>/food-menu-prices">
+    <% categories.forEach(function(cat) { %>
+      <h2><%= cat.label %></h2>
+      <div class="card">
+        <% cat.items.forEach(function(item) { %>
+          <div class="admin-item-row">
+            <input type="text" name="name_<%= item.id %>" value="<%= item.name %>" class="admin-item-name" style="flex: 1 1 260px;" aria-label="Item name" required />
+            <span style="display:inline-flex; align-items:center; gap:6px;">$ <input type="number" min="0.01" step="0.01" inputmode="decimal" name="price_<%= item.id %>" value="<%= (item.price_cents / 100).toFixed(2) %>" class="admin-item-price" aria-label="Weekday price for <%= item.name %>" required /></span>
+            <span class="muted">Weekend $<%= (Math.round(item.price_cents * 1.1) / 100).toFixed(2) %></span>
+            <label style="display:inline-flex; align-items:center; gap:4px; margin:0; text-transform:none; font-size:13px;">
+              <input type="checkbox" name="delete_<%= item.id %>" value="1" style="width:auto;" /> Delete
+            </label>
+          </div>
+        <% }) %>
+      </div>
+    <% }) %>
+
+    <button class="btn btn-filled" type="submit">Save Changes</button>
+  </form>
+
+  <h2 style="margin-top: 40px;">Add Item</h2>
+  <div class="card">
+    <form method="POST" action="/kitchen/shop/<%= shop.slug %>/food-menu-prices/add" class="toolbar" style="margin-bottom: 0;">
+      <input type="text" name="name" placeholder="New item name" aria-label="New item name" required style="flex: 1; min-width: 160px;" />
+      <input type="number" min="0.01" step="0.01" inputmode="decimal" name="price" placeholder="Weekday price" aria-label="Weekday price" required style="width: 140px;" />
+      <select name="category" aria-label="Category" style="width: 190px;">
+        <% categoryOptions.forEach(function([key, label]) { %>
+          <option value="<%= key %>"><%= label %></option>
+        <% }) %>
+      </select>
+      <button class="btn btn-small" type="submit">Add Item</button>
+    </form>
+  </div>
+</div>
+
+</body>
+</html>

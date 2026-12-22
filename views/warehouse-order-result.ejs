@@ -1,0 +1,71 @@
+<%- include('partials/head', { title: "Roasting Warehouse Order — " + shopName }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <% if (readOnly) { %>
+    <p class="muted"><a href="/warehouse-order/history">&larr; Order history</a></p>
+  <% } %>
+
+  <h1>Roasting Warehouse Order</h1>
+  <p class="subtitle">
+    <%= shopName %> &mdash; <%= formatDate(order.order_date) %><% if (order.submitted_by) { %> &mdash; submitted by <%= order.submitted_by %><% } %>
+  </p>
+
+  <% if (!readOnly) { %>
+    <div class="success-banner">Order confirmed and saved.</div>
+  <% } %>
+
+  <div class="toolbar no-print" style="margin-bottom: 20px;">
+    <button class="btn" type="button" id="copyBtn">Copy to clipboard</button>
+    <button class="btn" type="button" onclick="window.print()">Print</button>
+    <% if (!readOnly) { %>
+      <button class="btn" type="button" onclick="history.back()">Back to edit</button>
+    <% } %>
+  </div>
+
+  <div class="card">
+    <% if (groupedEntries.length === 0) { %>
+      <p class="muted">Nothing to order &mdash; every item is at or above par.</p>
+    <% } else { %>
+      <table class="wh-order-table">
+        <thead>
+          <tr><th>Item</th><th class="wh-num">Qty</th><th class="wh-num">Unit price</th><th class="wh-num">Line total</th></tr>
+        </thead>
+        <tbody>
+          <% groupedEntries.forEach(function(cat) { %>
+            <tr class="wh-category-row"><td colspan="4"><%= cat.label %></td></tr>
+            <% cat.entries.forEach(function(e) { %>
+              <tr>
+                <td><%= e.name %></td>
+                <td class="wh-num"><%= e.order_qty %> <%= e.unit %></td>
+                <td class="wh-num">$<%= (e.unit_price_cents / 100).toFixed(2) %></td>
+                <td class="wh-num">$<%= (e.line_total_cents / 100).toFixed(2) %></td>
+              </tr>
+            <% }) %>
+          <% }) %>
+          <tr class="wh-subtotal-row">
+            <td colspan="3">Estimated subtotal (ex GST)</td>
+            <td class="wh-num">$<%= (order.subtotal_cents / 100).toFixed(2) %></td>
+          </tr>
+        </tbody>
+      </table>
+    <% } %>
+  </div>
+</div>
+
+<script>
+  const copyText = <%- JSON.stringify(copyText) %>;
+  document.getElementById('copyBtn').addEventListener('click', async function () {
+    const btn = this;
+    try {
+      await navigator.clipboard.writeText(copyText);
+      btn.textContent = 'Copied!';
+    } catch (e) {
+      btn.textContent = 'Copy failed';
+    }
+    setTimeout(function () { btn.textContent = 'Copy to clipboard'; }, 2000);
+  });
+</script>
+
+</body>
+</html>

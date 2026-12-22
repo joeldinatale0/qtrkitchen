@@ -10,6 +10,9 @@
         <a href="/order/select-date">Food Order</a>
         <a href="/stock-check">Stock Check</a>
         <a href="/eod-cash">EOD Cash</a>
+        <% if (currentUser.slug === 'essendon' || currentUser.slug === 'highpoint') { %>
+          <a href="/warehouse-order">Warehouse Order</a>
+        <% } %>
       <% } else { %>
         <a href="/kitchen">All Shops</a>
         <a href="/kitchen/dashboard">Live Dashboard</a>

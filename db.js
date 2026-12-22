@@ -328,6 +328,62 @@ db.exec(`
     needs_topup INTEGER NOT NULL DEFAULT 0
   );
 
+  -- Roasting Warehouse Order: per-shop catalog of warehouse items (coffee,
+  -- milk, syrups, packaging, biscuits, "order as needed" — see category),
+  -- each with a par level and ex-GST price. Only Essendon and Highpoint are
+  -- seeded. par_level = 0 marks an "order as needed" item — it has no stock
+  -- count, staff just type how many to add.
+  -- What each shop charges customers for food (weekday price, inc GST).
+  -- Reference list only: changing it here does not change Square.
+  CREATE TABLE IF NOT EXISTS food_menu_prices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shop_slug TEXT NOT NULL,
+    category TEXT NOT NULL,
+    name TEXT NOT NULL,
+    price_cents INTEGER NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS warehouse_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shop_slug TEXT NOT NULL,
+    category TEXT NOT NULL,
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL DEFAULT 'ea',
+    par_level INTEGER NOT NULL DEFAULT 0,
+    price_cents INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(shop_slug, name)
+  );
+
+  CREATE TABLE IF NOT EXISTS warehouse_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shop_slug TEXT NOT NULL,
+    order_date TEXT NOT NULL,
+    submitted_by TEXT,
+    subtotal_cents INTEGER NOT NULL DEFAULT 0,
+    submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(shop_slug, order_date)
+  );
+
+  -- Snapshot of each ordered item at confirm time (name/unit/par/price
+  -- copied in, same reasoning as stock_check_entries) so a later edit to
+  -- the item catalog doesn't rewrite a past order's history.
+  CREATE TABLE IF NOT EXISTS warehouse_order_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    warehouse_order_id INTEGER NOT NULL REFERENCES warehouse_orders(id) ON DELETE CASCADE,
+    warehouse_item_id INTEGER REFERENCES warehouse_items(id),
+    category TEXT NOT NULL,
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    par_level INTEGER NOT NULL DEFAULT 0,
+    on_hand INTEGER,
+    order_qty INTEGER NOT NULL DEFAULT 0,
+    unit_price_cents INTEGER NOT NULL DEFAULT 0,
+    line_total_cents INTEGER NOT NULL DEFAULT 0
+  );
+
   -- Permanent Square/Tanda data store (see snapshot-jobs.js), so reporting
   -- over any past date range reads from here instead of calling Square/Tanda
   -- live every time. shop_slug here is the REPORTING slug (essendon,
@@ -842,6 +898,261 @@ ESSENDON_STOCK_CHECKLIST.forEach(([name, parLevel, parUnit], i) => {
   } else {
     insertChecklistItem.run(name, parStandard, parLevel, parUnit, i);
   }
+});
+
+// Roasting Warehouse Order seed data — Joel's own par levels and ex-GST
+// prices for the Essendon and Highpoint roasting-warehouse stock. par 0
+// marks an "order as needed" item (no on-hand count, just an add-to-order
+// quantity). [name, unit, par, priceExGstDollars].
+const WAREHOUSE_ITEMS_BY_SHOP = {
+  essendon: {
+    coffee: [
+      ["Evolve Blend", "kg", 90, 28.0],
+      ["Evolve Blend 500g", "bag", 3, 18.0],
+      ["Evolve Blend 250g", "bag", 2, 9.0],
+      ["Decaf Ground", "kg", 1, 35.0],
+      ["Evolve Pods 6x10 (60U)", "box", 1, 45.0],
+      ["RW Cold Brew 2L", "bottle", 2, 18.0],
+    ],
+    milk: [
+      ["Mont Blanc 2L", "bottle", 7, 19.0],
+      ["Alternative Dairy Co. Oatmeal Milk 12x1L", "box", 5, 35.44],
+      ["Milk Lab Almond (10 boxes)", "pack", 3, 270.0],
+      ["Milk Lab Lactose Free 12x1L", "box", 3, 32.0],
+    ],
+    syrups: [
+      ["Arkadia Caramel Syrup 6x1L", "box", 2, 75.89],
+      ["Arkadia Vanilla Syrup 6x1L", "box", 1, 75.89],
+      ["Arkadia Sugar Syrup 1L", "bottle", 1, 14.37],
+      ["Nouveau Sticky Chai 1kg", "bag", 1, 38.0],
+      ["Chai Arkadia Spice Powder 12kg", "box", 1, 212.28],
+      ["Arkadia Matcha Chai Powder 12kg", "box", 1, 266.0],
+      ["Chocolate 20% Powder 12kg", "box", 1, 98.18],
+      ["Panella Sugar 10kg", "box", 1, 95.45],
+    ],
+    packaging: [["Unbranded P/Can 280ml (200pc)", "box", 4, 170.0]],
+    order_as_needed: [
+      ["Tiger Nut Barista Milk 6x1L", "box", 0, 25.0],
+      ["Happy Days Pods 6x10", "box", 0, 45.0],
+      ["Early Bird Pods 6x10", "box", 0, 45.0],
+      ["Arkadia Hazelnut Syrup 1L", "bottle", 0, 13.35],
+      ["Strawberry Syrup 1.3L", "bottle", 0, 23.0],
+      ["Sweetener (500pc)", "box", 0, 26.5],
+      ["Register Rolls 80x80mm (box)", "box", 0, 33.5],
+      ["S. Pellegrino Sparkling 250ml x 24", "box", 0, 31.5],
+      ["BLU Bottled Water (12)", "box", 0, 20.0],
+      ["Frosted 380ml Round T/A Cups (500)", "box", 0, 66.0],
+      ["Frosted U-Cup Lids (500)", "box", 0, 31.5],
+    ],
+  },
+  highpoint: {
+    coffee: [
+      ["Evolve Blend", "kg", 114, 28.0],
+      ["Happy Days Blend", "kg", 12, 28.0],
+      ["Evolve Blend 500g", "bag", 3, 18.0],
+      ["Evolve Blend 250g", "bag", 2, 9.0],
+      ["Early Bird Blend 500g", "bag", 2, 18.0],
+      ["Early Bird Blend 250g", "bag", 1, 9.0],
+      ["Premium Blend 500g", "bag", 2, 18.0],
+      ["Premium Blend 250g", "bag", 2, 9.0],
+      ["Happy Days Blend 500g", "bag", 2, 18.0],
+      ["Happy Days Blend 250g", "bag", 1, 9.0],
+      ["Espresso Blend 500g", "bag", 1, 18.0],
+      ["Espresso Blend 250g", "bag", 1, 9.0],
+      ["El Presidente 500g", "bag", 1, 18.0],
+      ["Decaf Ground", "kg", 2, 35.0],
+      ["Evolve Pods 6x10 (60U)", "box", 1, 45.0],
+      ["RW Cold Brew 2L", "bottle", 4, 18.0],
+    ],
+    milk: [
+      ["Mont Blanc 2L", "bottle", 37, 19.0],
+      ["Milk Lab Almond Milk", "box", 16, 30.9],
+      ["Happy Happy Soy Boy", "box", 9, 20.36],
+      ["Alternative Dairy Co. Oatmeal Milk 12x1L", "box", 6, 35.44],
+      ["Milk Lab Lactose Free 12x1L", "box", 3, 32.0],
+    ],
+    syrups: [
+      ["Arkadia Caramel Syrup 6x1L", "box", 4, 75.89],
+      ["Arkadia Vanilla Syrup 6x1L", "box", 1, 75.89],
+      ["Arkadia Sugar Syrup 1L", "bottle", 1, 14.37],
+      ["Chocolate 20% Powder 12kg", "box", 1, 98.18],
+      ["Nouveau Ceremonial Matcha 1kg", "bag", 1, 150.0],
+      ["Chai Arkadia Spice Powder 12kg", "box", 1, 212.28],
+      ["Panella Sugar 10kg", "box", 1, 95.45],
+    ],
+    biscuits: [
+      ["Almond Crescents", "ea", 1, 62.0],
+      ["Honey & Walnut Biscuits", "ea", 1, 62.0],
+      ["Vanilla Twists", "ea", 1, 62.0],
+      ["Jam Daisies", "ea", 1, 62.0],
+      ["Choc Fingers", "ea", 1, 62.0],
+      ["Monte Carlo Biscuits", "ea", 1, 62.0],
+      ["Pistachio Fingers", "ea", 1, 62.0],
+    ],
+    order_as_needed: [
+      ["S. Pellegrino Sparkling PET 500ml x 24", "box", 0, 34.37],
+      ["S. Pellegrino Sparkling 250ml x 24", "box", 0, 31.5],
+      ["Arkadia Matcha Chai Powder 12kg", "box", 0, 266.0],
+      ["Nouveau Sticky Chai 1kg", "bag", 0, 38.0],
+      ["Happy Days Pods 6x10", "box", 0, 45.0],
+      ["El Presidente 250g", "bag", 0, 9.0],
+      ["Milk Lab Coconut Milk (box)", "box", 0, 28.0],
+      ["English Breakfast (100 bags)", "box", 0, 31.05],
+      ["Spring Green (100 bags)", "box", 0, 31.05],
+      ["Sweetener (500pc)", "box", 0, 26.5],
+    ],
+  },
+};
+
+// Insert-if-missing only — once seeded, Joel's own edits via the Warehouse
+// Items admin screen (par/price/name/category changes) are the source of
+// truth, so this must never overwrite an existing row on a later restart
+// the way the stock checklist re-sync above does.
+const insertWarehouseItem = db.prepare(
+  "INSERT INTO warehouse_items (shop_slug, category, name, unit, par_level, price_cents, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)"
+);
+// Seeded once per shop, only while it has no items, so anything renamed or
+// deleted in the admin screen stays that way after a restart.
+const shopHasWarehouseItems = db.prepare("SELECT 1 FROM warehouse_items WHERE shop_slug = ? LIMIT 1");
+Object.entries(WAREHOUSE_ITEMS_BY_SHOP).forEach(([shopSlug, itemsByCategory]) => {
+  if (shopHasWarehouseItems.get(shopSlug)) return;
+  Object.entries(itemsByCategory).forEach(([category, items]) => {
+    items.forEach(([name, unit, par, priceDollars], i) => {
+      insertWarehouseItem.run(shopSlug, category, name, unit, par, Math.round(priceDollars * 100), i);
+    });
+  });
+});
+
+// Starting prices are the full (undiscounted, in-store) weekday prices rung up
+// on Square between 22 Nov and 21 Dec 2026. Also seeded once per shop.
+const FOOD_MENU_PRICES_BY_SHOP = {
+  essendon: {
+    breakfast: [["Bacon & egg muffin", 9.5]],
+    toasties: [
+      ["Ham & cheese toastie", 9.5],
+      ["Chicken avo toastie", 15],
+      ["Mushroom toastie", 13],
+    ],
+    wraps_pies: [
+      ["Sweet chilli chicken wrap", 14.9],
+      ["Halloumi pie", 9],
+      ["Spanakopita", 9.5],
+    ],
+    pastries: [
+      ["Croissant", 6.2],
+      ["Ham & cheese croissant", 9.5],
+      ["Almond croissant", 7.2],
+      ["Chocolate croissant", 6.4],
+      ["Dubai croissant", 9],
+      ["Chocolate twist", 5.5],
+      ["Danish", 6.2],
+      ["Scroll", 9],
+      ["Cronut", 6.5],
+      ["Jam donut", 6],
+      ["Portuguese tart", 5.5],
+    ],
+    sweets: [
+      ["Carrot cake", 9],
+      ["Banana bread", 6.5],
+      ["Sweet muffin", 6.5],
+      ["Brownie", 6.5],
+      ["Cookie (choc chip or M&M)", 6.3],
+      ["Cookie box", 12],
+      ["Protein ball", 4],
+      ["Protein balls, 3 pack", 10],
+    ],
+    grab_n_go: [
+      ["Nutella protein oats", 9.5],
+      ["Biscoff protein oats", 9.5],
+      ["Vanilla protein oats", 9],
+      ["Blueberry protein chia pudding", 9],
+      ["Mango protein chia pudding", 9],
+      ["Yoghurt & granola (all flavours)", 8.5],
+    ],
+    coffee_combos: [
+      ["Bacon & egg muffin", 13],
+      ["Ham & cheese toastie", 13],
+      ["Ham & cheese croissant", 13],
+    ],
+  },
+  highpoint: {
+    breakfast: [
+      ["Bacon & egg muffin", 9.2],
+      ["Egg & bacon wrap", 9],
+      ["Egg & spinach wrap", 9],
+      ["Egg & spinach muffin", 9],
+    ],
+    toasties: [
+      ["Ham & cheese toastie", 9],
+      ["Ham, cheese & tomato toastie", 9],
+      ["Cheese toastie", 8],
+      ["Cheese & tomato toastie", 8.5],
+      ["Chicken avo toastie", 14],
+      ["Chicken schnitzel & slaw toastie", 14],
+      ["Mushroom toastie", 12.5],
+      ["Veg toastie", 12.5],
+      ["Lamb ragu toastie", 16],
+      ["Birria toastie", 16],
+    ],
+    wraps_pies: [
+      ["Sweet chilli chicken wrap", 12],
+      ["Chicken caesar wrap", 12],
+      ["Halloumi pie", 9],
+      ["Spanakopita", 9.2],
+      ["Pumpkin triangle", 8.5],
+    ],
+    pastries: [
+      ["Croissant", 6.2],
+      ["Ham & cheese croissant", 9.5],
+      ["Ham, cheese & tomato croissant", 9],
+      ["Almond croissant", 6.8],
+      ["Chocolate croissant", 6.2],
+      ["Chocolate twist", 5.2],
+      ["Danish", 6.2],
+      ["Scroll", 8],
+      ["Jam donut", 6],
+      ["Pastry box, 3 for $12", 12],
+    ],
+    sweets: [
+      ["Carrot cake", 9.2],
+      ["Banana bread", 6.5],
+      ["Sweet muffin", 6.5],
+      ["Brownie", 6.4],
+      ["Cookie (choc chip or M&M)", 6.2],
+      ["Cookie box", 12],
+      ["Cookie packet", 12],
+      ["Slices (all flavours)", 7],
+      ["Protein ball", 4.5],
+      ["Protein balls, 3 pack", 10],
+    ],
+    grab_n_go: [
+      ["Nutella protein oats", 8.5],
+      ["Biscoff protein oats", 8.5],
+      ["Vanilla protein oats", 8.5],
+      ["Berry protein chia", 8.5],
+      ["Mango protein chia", 8.5],
+      ["Yoghurt & granola (berry or mango)", 8],
+      ["GNG combo (any grab n go can)", 6],
+    ],
+    coffee_combos: [
+      ["Bacon & egg muffin", 12.5],
+      ["Ham & cheese toastie", 12.5],
+      ["Ham & cheese croissant", 12.5],
+      ["Wrap", 12.5],
+    ],
+  },
+};
+const shopHasFoodMenuPrices = db.prepare("SELECT 1 FROM food_menu_prices WHERE shop_slug = ? LIMIT 1");
+const insertFoodMenuPrice = db.prepare(
+  "INSERT INTO food_menu_prices (shop_slug, category, name, price_cents, sort_order) VALUES (?, ?, ?, ?, ?)"
+);
+Object.entries(FOOD_MENU_PRICES_BY_SHOP).forEach(([shopSlug, itemsByCategory]) => {
+  if (shopHasFoodMenuPrices.get(shopSlug)) return;
+  Object.entries(itemsByCategory).forEach(([category, items]) => {
+    items.forEach(([name, priceDollars], i) => {
+      insertFoodMenuPrice.run(shopSlug, category, name, Math.round(priceDollars * 100), i);
+    });
+  });
 });
 
 function seedIfEmpty() {

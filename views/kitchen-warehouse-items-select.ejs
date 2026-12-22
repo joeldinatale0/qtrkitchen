@@ -1,0 +1,16 @@
+<%- include('partials/head', { title: "Warehouse Items — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <h1>Roasting Warehouse Items</h1>
+  <p class="subtitle">Pick a store to edit its warehouse item list, par levels and prices.</p>
+
+  <div class="store-grid">
+    <% shops.forEach(function(shop) { %>
+      <a class="store-tile" href="/kitchen/warehouse-items?shop=<%= shop.slug %>"><%= shop.name %></a>
+    <% }) %>
+  </div>
+</div>
+
+</body>
+</html>

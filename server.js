@@ -89,6 +89,46 @@ const KITCHEN_SECTION_LABELS = {
   extras: "Extras",
 };
 
+// Roasting Warehouse Order — Essendon and Highpoint only (see db.js for the
+// seeded par levels/prices). "order_as_needed" items have par 0: no stock
+// count, staff just type how many to add.
+const WAREHOUSE_ORDER_SHOPS = ["essendon", "highpoint"];
+const WAREHOUSE_CATEGORY_ORDER = ["coffee", "milk", "syrups", "packaging", "biscuits", "order_as_needed"];
+const WAREHOUSE_CATEGORY_LABELS = {
+  coffee: "Coffee",
+  milk: "Milk",
+  syrups: "Syrups/Powders/Chai",
+  packaging: "Packaging",
+  biscuits: "Biscuits",
+  order_as_needed: "Order As Needed",
+};
+
+// Display-only grouping for the final Order List (and history views) — only
+// items actually being ordered show up here, even though every item's
+// on-hand count is saved to warehouse_order_entries for the full record.
+function groupWarehouseEntriesByCategory(entries) {
+  return WAREHOUSE_CATEGORY_ORDER.map((key) => ({
+    key,
+    label: WAREHOUSE_CATEGORY_LABELS[key],
+    entries: entries.filter((e) => e.category === key && e.order_qty > 0),
+  })).filter((c) => c.entries.length > 0);
+}
+
+function buildWarehouseOrderCopyText(shopName, order, groupedEntries) {
+  const lines = [`Roasting Warehouse Order — ${shopName} — ${formatDate(order.order_date)}`];
+  if (order.submitted_by) lines.push(`Submitted by: ${order.submitted_by}`);
+  lines.push("");
+  groupedEntries.forEach((cat) => {
+    lines.push(cat.label.toUpperCase());
+    cat.entries.forEach((e) => {
+      lines.push(`${e.name} x ${e.order_qty} ${e.unit}`);
+    });
+    lines.push("");
+  });
+  lines.push(`Subtotal (ex GST): $${(order.subtotal_cents / 100).toFixed(2)}`);
+  return lines.join("\n");
+}
+
 // Every email in the app sends through Gmail (an App Password on
 // qtrcentralkitchen@gmail.com), not Resend — Resend's sandbox mode only
 // delivers to one pre-verified address until a domain is verified there,
@@ -1093,6 +1133,184 @@ app.post("/stock-check", requireAuth, requireRole("shop"), (req, res) => {
   }
 
   res.redirect(`/stock-check?date=${checkDate}&saved=1`);
+});
+
+// ---------- Shop: Roasting Warehouse Order (Essendon, Highpoint only) ----------
+// Three steps, all plain server-rendered pages (no session draft state):
+// GET /warehouse-order counts on-hand against par; POST computes order
+// quantities and renders the confirm screen directly; POST .../confirm
+// saves (upserting by shop+date, same pattern as stock checks/EOD cash)
+// and renders the final Order List. "Back to edit" relies on the browser's
+// own back navigation to return to the confirm screen's filled-in state.
+
+app.get("/warehouse-order", requireAuth, requireRole("shop"), (req, res) => {
+  const shopSlug = req.session.user.slug;
+  if (!WAREHOUSE_ORDER_SHOPS.includes(shopSlug)) return res.redirect("/choose-ordering");
+
+  const items = db
+    .prepare("SELECT * FROM warehouse_items WHERE shop_slug = ? AND active = 1 ORDER BY category, sort_order")
+    .all(shopSlug);
+  const categories = WAREHOUSE_CATEGORY_ORDER.map((key) => ({
+    key,
+    label: WAREHOUSE_CATEGORY_LABELS[key],
+    items: items.filter((i) => i.category === key),
+  })).filter((c) => c.items.length > 0);
+
+  const today = melbourneDateString();
+  const existing = db.prepare("SELECT * FROM warehouse_orders WHERE shop_slug = ? AND order_date = ?").get(shopSlug, today);
+  let existingByItemId = {};
+  if (existing) {
+    const rows = db.prepare("SELECT * FROM warehouse_order_entries WHERE warehouse_order_id = ?").all(existing.id);
+    rows.forEach((r) => {
+      if (r.warehouse_item_id) existingByItemId[r.warehouse_item_id] = r;
+    });
+  }
+
+  res.render("warehouse-order", { categories, existing, existingByItemId, today });
+});
+
+app.post("/warehouse-order", requireAuth, requireRole("shop"), (req, res) => {
+  const shopSlug = req.session.user.slug;
+  if (!WAREHOUSE_ORDER_SHOPS.includes(shopSlug)) return res.redirect("/choose-ordering");
+
+  const items = db
+    .prepare("SELECT * FROM warehouse_items WHERE shop_slug = ? AND active = 1 ORDER BY category, sort_order")
+    .all(shopSlug);
+
+  const rows = items.map((item) => {
+    const isAsNeeded = item.par_level === 0;
+    let onHand = null;
+    let orderQty = 0;
+    if (isAsNeeded) {
+      const raw = req.body[`add_${item.id}`];
+      orderQty = raw !== undefined && raw.trim() !== "" ? Math.max(parseInt(raw, 10) || 0, 0) : 0;
+    } else {
+      const raw = req.body[`onhand_${item.id}`];
+      if (raw !== undefined && raw.trim() !== "") {
+        onHand = Math.max(parseInt(raw, 10) || 0, 0);
+        orderQty = Math.max(item.par_level - onHand, 0);
+      }
+    }
+    return { item, isAsNeeded, onHand, orderQty };
+  });
+
+  const categories = WAREHOUSE_CATEGORY_ORDER.map((key) => ({
+    key,
+    label: WAREHOUSE_CATEGORY_LABELS[key],
+    rows: rows.filter((r) => r.item.category === key),
+  })).filter((c) => c.rows.length > 0);
+
+  res.render("warehouse-order-confirm", {
+    categories,
+    orderDate: melbourneDateString(),
+    itemIds: items.map((i) => i.id).join(","),
+  });
+});
+
+app.post("/warehouse-order/confirm", requireAuth, requireRole("shop"), (req, res) => {
+  const shopSlug = req.session.user.slug;
+  if (!WAREHOUSE_ORDER_SHOPS.includes(shopSlug)) return res.redirect("/choose-ordering");
+
+  const orderDate = /^\d{4}-\d{2}-\d{2}$/.test(req.body.order_date || "") ? req.body.order_date : melbourneDateString();
+  const itemIds = (req.body.item_ids || "")
+    .split(",")
+    .map((s) => parseInt(s, 10))
+    .filter((n) => !isNaN(n));
+
+  const items =
+    itemIds.length > 0
+      ? db
+          .prepare(`SELECT * FROM warehouse_items WHERE id IN (${itemIds.map(() => "?").join(",")}) AND shop_slug = ?`)
+          .all(...itemIds, shopSlug)
+      : [];
+  const itemById = {};
+  items.forEach((i) => (itemById[i.id] = i));
+
+  const rows = itemIds
+    .map((id) => {
+      const item = itemById[id];
+      if (!item) return null;
+      const onHandRaw = req.body[`onhand_${id}`];
+      const onHand = onHandRaw !== undefined && onHandRaw.trim() !== "" ? parseInt(onHandRaw, 10) : null;
+      const qtyRaw = req.body[`qty_${id}`];
+      const orderQty = Math.max(parseInt(qtyRaw, 10) || 0, 0);
+      return {
+        item,
+        onHand: onHand !== null && !isNaN(onHand) ? onHand : null,
+        orderQty,
+        lineTotalCents: orderQty * item.price_cents,
+      };
+    })
+    .filter(Boolean);
+
+  const subtotalCents = rows.reduce((sum, r) => sum + r.lineTotalCents, 0);
+
+  const existing = db.prepare("SELECT id FROM warehouse_orders WHERE shop_slug = ? AND order_date = ?").get(shopSlug, orderDate);
+  let orderId;
+  if (existing) {
+    db.prepare(
+      "UPDATE warehouse_orders SET submitted_by = ?, subtotal_cents = ?, submitted_at = CURRENT_TIMESTAMP WHERE id = ?"
+    ).run(req.session.staffMember.name, subtotalCents, existing.id);
+    db.prepare("DELETE FROM warehouse_order_entries WHERE warehouse_order_id = ?").run(existing.id);
+    orderId = existing.id;
+  } else {
+    orderId = db
+      .prepare("INSERT INTO warehouse_orders (shop_slug, order_date, submitted_by, subtotal_cents) VALUES (?, ?, ?, ?)")
+      .run(shopSlug, orderDate, req.session.staffMember.name, subtotalCents).lastInsertRowid;
+  }
+
+  const insertEntry = db.prepare(
+    `INSERT INTO warehouse_order_entries
+     (warehouse_order_id, warehouse_item_id, category, name, unit, par_level, on_hand, order_qty, unit_price_cents, line_total_cents)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  rows.forEach((r) => {
+    insertEntry.run(
+      orderId,
+      r.item.id,
+      r.item.category,
+      r.item.name,
+      r.item.unit,
+      r.item.par_level,
+      r.onHand,
+      r.orderQty,
+      r.item.price_cents,
+      r.lineTotalCents
+    );
+  });
+
+  const order = db.prepare("SELECT * FROM warehouse_orders WHERE id = ?").get(orderId);
+  const entries = db.prepare("SELECT * FROM warehouse_order_entries WHERE warehouse_order_id = ? ORDER BY id").all(orderId);
+  res.render("warehouse-order-result", {
+    shopName: req.session.user.name,
+    order,
+    groupedEntries: groupWarehouseEntriesByCategory(entries),
+    copyText: buildWarehouseOrderCopyText(req.session.user.name, order, groupWarehouseEntriesByCategory(entries)),
+    readOnly: false,
+  });
+});
+
+app.get("/warehouse-order/history", requireAuth, requireRole("shop"), (req, res) => {
+  const shopSlug = req.session.user.slug;
+  if (!WAREHOUSE_ORDER_SHOPS.includes(shopSlug)) return res.redirect("/choose-ordering");
+  const orders = db.prepare("SELECT * FROM warehouse_orders WHERE shop_slug = ? ORDER BY order_date DESC").all(shopSlug);
+  res.render("warehouse-order-history", { orders });
+});
+
+app.get("/warehouse-order/history/:id", requireAuth, requireRole("shop"), (req, res) => {
+  const shopSlug = req.session.user.slug;
+  if (!WAREHOUSE_ORDER_SHOPS.includes(shopSlug)) return res.redirect("/choose-ordering");
+  const order = db.prepare("SELECT * FROM warehouse_orders WHERE id = ? AND shop_slug = ?").get(req.params.id, shopSlug);
+  if (!order) return res.redirect("/warehouse-order/history");
+  const entries = db.prepare("SELECT * FROM warehouse_order_entries WHERE warehouse_order_id = ? ORDER BY id").all(order.id);
+  const groupedEntries = groupWarehouseEntriesByCategory(entries);
+  res.render("warehouse-order-result", {
+    shopName: req.session.user.name,
+    order,
+    groupedEntries,
+    copyText: buildWarehouseOrderCopyText(req.session.user.name, order, groupedEntries),
+    readOnly: true,
+  });
 });
 
 app.get("/order", requireAuth, requireRole("shop"), (req, res) => {
@@ -3301,6 +3519,207 @@ app.post("/kitchen/pars/:shopSlug", requireAuth, requireRole("kitchen"), (req, r
   }
 
   res.redirect(`/kitchen/pars?shop=${shop.slug}&saved=1`);
+});
+
+// ---------- Kitchen: manage Roasting Warehouse Order items (Essendon, Highpoint) ----------
+
+app.get("/kitchen/warehouse-items", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shops = db
+    .prepare(`SELECT * FROM users WHERE role = 'shop' AND slug IN (${WAREHOUSE_ORDER_SHOPS.map(() => "?").join(",")}) ORDER BY name`)
+    .all(...WAREHOUSE_ORDER_SHOPS);
+
+  if (!req.query.shop) {
+    return res.render("kitchen-warehouse-items-select", { shops });
+  }
+
+  const shop = shops.find((s) => s.slug === req.query.shop);
+  if (!shop) return res.redirect("/kitchen/warehouse-items");
+
+  const items = db.prepare("SELECT * FROM warehouse_items WHERE shop_slug = ? ORDER BY category, sort_order").all(shop.slug);
+  const categories = WAREHOUSE_CATEGORY_ORDER.map((key) => ({
+    key,
+    label: WAREHOUSE_CATEGORY_LABELS[key],
+    items: items.filter((i) => i.category === key),
+  }));
+
+  res.render("kitchen-warehouse-items", {
+    shop,
+    categories,
+    categoryOrder: WAREHOUSE_CATEGORY_ORDER,
+    categoryLabels: WAREHOUSE_CATEGORY_LABELS,
+    saved: req.query.saved === "1",
+  });
+});
+
+app.post("/kitchen/warehouse-items/:shopSlug", requireAuth, requireRole("kitchen"), (req, res) => {
+  if (!WAREHOUSE_ORDER_SHOPS.includes(req.params.shopSlug)) return res.redirect("/kitchen/warehouse-items");
+
+  const items = db.prepare("SELECT id FROM warehouse_items WHERE shop_slug = ?").all(req.params.shopSlug);
+  const update = db.prepare(
+    "UPDATE warehouse_items SET name = ?, unit = ?, par_level = ?, price_cents = ?, category = ? WHERE id = ?"
+  );
+  // Past orders keep their own copy of the name/price, so unlink them first.
+  const unlink = db.prepare("UPDATE warehouse_order_entries SET warehouse_item_id = NULL WHERE warehouse_item_id = ?");
+  const del = db.prepare("DELETE FROM warehouse_items WHERE id = ?");
+
+  for (const item of items) {
+    if (req.body[`delete_${item.id}`]) {
+      unlink.run(item.id);
+      del.run(item.id);
+      continue;
+    }
+    const name = (req.body[`name_${item.id}`] || "").trim();
+    if (!name) continue;
+    const unit = (req.body[`unit_${item.id}`] || "ea").trim();
+    const parVal = parseInt(req.body[`par_${item.id}`], 10);
+    const priceVal = parseFloat(req.body[`price_${item.id}`]);
+    const categoryVal = WAREHOUSE_CATEGORY_ORDER.includes(req.body[`category_${item.id}`])
+      ? req.body[`category_${item.id}`]
+      : "order_as_needed";
+    update.run(
+      name,
+      unit,
+      isNaN(parVal) ? 0 : Math.max(parVal, 0),
+      isNaN(priceVal) ? 0 : Math.round(priceVal * 100),
+      categoryVal,
+      item.id
+    );
+  }
+
+  res.redirect(`/kitchen/warehouse-items?shop=${req.params.shopSlug}&saved=1`);
+});
+
+app.post("/kitchen/warehouse-items/:shopSlug/add", requireAuth, requireRole("kitchen"), (req, res) => {
+  if (!WAREHOUSE_ORDER_SHOPS.includes(req.params.shopSlug)) return res.redirect("/kitchen/warehouse-items");
+
+  const { name, unit, par_level, price, category } = req.body;
+  if (name && name.trim() && WAREHOUSE_CATEGORY_ORDER.includes(category)) {
+    const maxOrder = db
+      .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM warehouse_items WHERE shop_slug = ? AND category = ?")
+      .get(req.params.shopSlug, category).m;
+    const parVal = parseInt(par_level, 10);
+    const priceVal = parseFloat(price);
+    db.prepare(
+      "INSERT INTO warehouse_items (shop_slug, category, name, unit, par_level, price_cents, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(
+      req.params.shopSlug,
+      category,
+      name.trim(),
+      (unit || "ea").trim(),
+      isNaN(parVal) ? 0 : Math.max(parVal, 0),
+      isNaN(priceVal) ? 0 : Math.round(priceVal * 100),
+      maxOrder + 1
+    );
+  }
+
+  res.redirect(`/kitchen/warehouse-items?shop=${req.params.shopSlug}&saved=1`);
+});
+
+// ---------- Food menu prices ----------
+// Customer-facing food prices per shop. A reference list for admin: Square
+// stays the source of what the till charges.
+const FOOD_MENU_SHOPS = ["essendon", "highpoint"];
+const FOOD_MENU_CATEGORIES = [
+  ["breakfast", "Breakfast"],
+  ["toasties", "Toasties"],
+  ["wraps_pies", "Wraps & Pies"],
+  ["pastries", "Croissants & Pastries"],
+  ["sweets", "Cakes & Sweets"],
+  ["grab_n_go", "Grab n Go"],
+  ["coffee_combos", "With a Regular Coffee"],
+];
+
+function foodMenuShop(slug) {
+  if (!FOOD_MENU_SHOPS.includes(slug)) return null;
+  return db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(slug);
+}
+
+// Returns cents, or null when the value isn't a real price above zero.
+function parseMenuPrice(value) {
+  const cents = Math.round(Number(String(value || "").replace("$", "").trim()) * 100);
+  return Number.isFinite(cents) && cents > 0 ? cents : null;
+}
+
+app.get("/kitchen/shop/:slug/food-menu-prices", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = foodMenuShop(req.params.slug);
+  if (!shop) return res.status(404).send("Shop not found");
+  const items = db
+    .prepare("SELECT * FROM food_menu_prices WHERE shop_slug = ? AND price_cents > 0 ORDER BY sort_order, id")
+    .all(shop.slug);
+  res.render("kitchen-shop-food-menu-prices", {
+    shop,
+    categoryOptions: FOOD_MENU_CATEGORIES,
+    categories: FOOD_MENU_CATEGORIES.map(([key, label]) => ({
+      label,
+      items: items.filter((i) => i.category === key),
+    })).filter((c) => c.items.length > 0),
+    saved: req.query.saved === "1",
+    error: req.query.error === "1",
+  });
+});
+
+app.post("/kitchen/shop/:slug/food-menu-prices", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = foodMenuShop(req.params.slug);
+  if (!shop) return res.status(404).send("Shop not found");
+  const items = db.prepare("SELECT * FROM food_menu_prices WHERE shop_slug = ?").all(shop.slug);
+  const update = db.prepare("UPDATE food_menu_prices SET name = ?, price_cents = ? WHERE id = ?");
+  const del = db.prepare("DELETE FROM food_menu_prices WHERE id = ?");
+  let skipped = false;
+
+  db.transaction(() => {
+    for (const item of items) {
+      if (req.body[`delete_${item.id}`]) {
+        del.run(item.id);
+        continue;
+      }
+      if (req.body[`name_${item.id}`] === undefined) continue;
+      const name = req.body[`name_${item.id}`].trim();
+      const cents = parseMenuPrice(req.body[`price_${item.id}`]);
+      if (!name || cents === null) {
+        skipped = true;
+        continue;
+      }
+      update.run(name, cents, item.id);
+    }
+  })();
+
+  res.redirect(`/kitchen/shop/${shop.slug}/food-menu-prices?${skipped ? "error" : "saved"}=1`);
+});
+
+app.post("/kitchen/shop/:slug/food-menu-prices/add", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = foodMenuShop(req.params.slug);
+  if (!shop) return res.status(404).send("Shop not found");
+  const name = (req.body.name || "").trim();
+  const cents = parseMenuPrice(req.body.price);
+  const category = req.body.category;
+  const ok = name && cents !== null && FOOD_MENU_CATEGORIES.some(([key]) => key === category);
+  if (ok) {
+    const { m } = db
+      .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM food_menu_prices WHERE shop_slug = ? AND category = ?")
+      .get(shop.slug, category);
+    db.prepare(
+      "INSERT INTO food_menu_prices (shop_slug, category, name, price_cents, sort_order) VALUES (?, ?, ?, ?, ?)"
+    ).run(shop.slug, category, name, cents, m + 1);
+  }
+  res.redirect(`/kitchen/shop/${shop.slug}/food-menu-prices?${ok ? "saved" : "error"}=1`);
+});
+
+app.get("/kitchen/shop/:slug/warehouse-orders", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = db.prepare("SELECT * FROM users WHERE slug = ? AND role = 'shop'").get(req.params.slug);
+  if (!shop) return res.status(404).send("Shop not found");
+
+  const orders = db.prepare("SELECT * FROM warehouse_orders WHERE shop_slug = ? ORDER BY order_date DESC").all(shop.slug);
+
+  let selected = null;
+  if (req.query.date) {
+    const order = orders.find((o) => o.order_date === req.query.date);
+    if (order) {
+      const entries = db.prepare("SELECT * FROM warehouse_order_entries WHERE warehouse_order_id = ? ORDER BY id").all(order.id);
+      selected = { order, groupedEntries: groupWarehouseEntriesByCategory(entries) };
+    }
+  }
+
+  res.render("kitchen-shop-warehouse-orders", { shop, orders, selected, selectedDate: req.query.date || null });
 });
 
 app.listen(PORT, () => {

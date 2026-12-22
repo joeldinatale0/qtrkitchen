@@ -1,0 +1,82 @@
+<%- include('partials/head', { title: "Roasting Warehouse Order — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="eod-page">
+  <div class="eod-card">
+    <div class="eod-head">
+      <div class="eod-logo">
+        <div class="mark"></div>
+        <div class="wordmark">Coffee<br>QTR</div>
+      </div>
+      <span class="eod-pill"><%= currentUser.name %></span>
+    </div>
+
+    <h1 class="eod-title">Roasting Warehouse Order</h1>
+    <p class="muted"><%= formatDate(today) %> — <%= currentStaffMember.name %></p>
+
+    <% if (existing) { %>
+      <div class="wh-banner">An order was already submitted today by <%= existing.submitted_by || 'someone' %> — resubmitting will update it.</div>
+    <% } %>
+
+    <p class="subtitle">
+      Count what's on the shelf for each item below. "Order As Needed" items have no par — just type how many to add.
+      You'll get a chance to review and adjust quantities before it's final.
+    </p>
+
+    <form method="POST" action="/warehouse-order" id="whForm" class="wh-form-pad-bottom">
+      <% categories.forEach(function(cat) { %>
+        <h2><%= cat.label %></h2>
+        <div class="card">
+          <% cat.items.forEach(function(item) { %>
+            <% var isAsNeeded = item.par_level === 0; %>
+            <% var existingEntry = existingByItemId[item.id]; %>
+            <div class="wh-item-row">
+              <div>
+                <div class="wh-item-name"><%= item.name %></div>
+                <div class="wh-item-meta">
+                  / <%= item.unit %><% if (!isAsNeeded) { %> &mdash; par <%= item.par_level %><% } else { %> &mdash; $<%= (item.price_cents / 100).toFixed(2) %> ea<% } %>
+                </div>
+              </div>
+              <div class="wh-item-input">
+                <% if (isAsNeeded) { %>
+                  <label class="muted" style="margin-bottom: 4px;">Add to order</label>
+                  <input
+                    type="number"
+                    inputmode="numeric"
+                    min="0"
+                    step="1"
+                    name="add_<%= item.id %>"
+                    placeholder="0"
+                    value="<%= existingEntry ? existingEntry.order_qty : '' %>"
+                  />
+                <% } else { %>
+                  <label class="muted" style="margin-bottom: 4px;">On hand</label>
+                  <input
+                    type="number"
+                    inputmode="numeric"
+                    min="0"
+                    step="1"
+                    name="onhand_<%= item.id %>"
+                    placeholder=""
+                    value="<%= existingEntry && existingEntry.on_hand !== null ? existingEntry.on_hand : '' %>"
+                  />
+                <% } %>
+              </div>
+            </div>
+          <% }) %>
+        </div>
+      <% }) %>
+
+      <div class="wh-sticky-submit no-print">
+        <button class="btn btn-eod" type="submit">Submit</button>
+      </div>
+    </form>
+  </div>
+
+  <p style="text-align: center; margin-top: 24px;">
+    <a class="muted" href="/warehouse-order/history">View order history &rarr;</a>
+  </p>
+</div>
+
+</body>
+</html>
