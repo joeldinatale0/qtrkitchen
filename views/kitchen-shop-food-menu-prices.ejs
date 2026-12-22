@@ -5,7 +5,7 @@
   <p class="muted"><a href="/kitchen/shop/<%= shop.slug %>">&larr; <%= shop.name %></a></p>
   <h1>Food Menu Prices</h1>
   <p class="subtitle">
-    <%= shop.name %>. What customers pay on weekdays; the weekend price (+10%) is worked out for you.
+    <%= shop.name %>. COG is the cost as a share of the weekday price. The weekend price (+10%) is worked out for you.
     Changing a price here doesn't change it in Square.
   </p>
 
@@ -13,8 +13,22 @@
     <div class="success-banner">Saved.</div>
   <% } %>
   <% if (error) { %>
-    <p class="error">Every item needs a name and a price above $0. Anything missing one wasn't saved.</p>
+    <p class="error">Something wasn't saved. Items need a name and a price above $0, costs must be above $0 or blank, and the COG limit must be between 1 and 100.</p>
   <% } %>
+
+  <div class="card">
+    <p class="fmp-summary">
+      <span class="fmp-status fmp-within">✓ <%= counts.within %> within range</span>
+      <span class="fmp-status fmp-out">✗ <%= counts.out %> out of range</span>
+      <% if (counts.missing) { %><span class="fmp-status fmp-missing"><%= counts.missing %> need a cost</span><% } %>
+    </p>
+    <form method="POST" action="/kitchen/shop/<%= shop.slug %>/food-menu-prices/limit" class="fmp-limit">
+      <label for="limit_pct">Flag anything over</label>
+      <input type="number" id="limit_pct" name="limit_pct" min="1" max="100" step="0.1" inputmode="decimal" value="<%= limitPct %>" class="admin-item-price" required /> %
+      <button class="btn btn-small" type="submit">Update</button>
+      <span class="muted">Applies to both shops</span>
+    </form>
+  </div>
 
   <form method="POST" action="/kitchen/shop/<%= shop.slug %>/food-menu-prices">
     <% categories.forEach(function(cat) { %>
@@ -22,8 +36,12 @@
       <div class="card">
         <% cat.items.forEach(function(item) { %>
           <div class="admin-item-row">
-            <input type="text" name="name_<%= item.id %>" value="<%= item.name %>" class="admin-item-name" style="flex: 1 1 260px;" aria-label="Item name" required />
-            <span style="display:inline-flex; align-items:center; gap:6px;">$ <input type="number" min="0.01" step="0.01" inputmode="decimal" name="price_<%= item.id %>" value="<%= (item.price_cents / 100).toFixed(2) %>" class="admin-item-price" aria-label="Weekday price for <%= item.name %>" required /></span>
+            <input type="text" name="name_<%= item.id %>" value="<%= item.name %>" class="admin-item-name fmp-name" aria-label="Item name" required />
+            <span class="fmp-money">Sells $ <input type="number" min="0.01" step="0.01" inputmode="decimal" name="price_<%= item.id %>" value="<%= (item.price_cents / 100).toFixed(2) %>" class="admin-item-price" aria-label="Weekday price for <%= item.name %>" required /></span>
+            <span class="fmp-money">Costs $ <input type="number" min="0.01" step="0.01" inputmode="decimal" name="cost_<%= item.id %>" value="<%= item.cost_cents === null ? '' : (item.cost_cents / 100).toFixed(2) %>" class="admin-item-price" aria-label="Cost of <%= item.name %>" /></span>
+            <span class="fmp-status fmp-<%= item.status %>">
+              <% if (item.status === 'missing') { %>Add a cost<% } else { %><strong><%= item.cogPct.toFixed(1) %>%</strong> <%= item.status === 'out' ? '\u2717 Out of range' : '\u2713 Within range' %><% } %>
+            </span>
             <span class="muted">Weekend $<%= (Math.round(item.price_cents * 1.1) / 100).toFixed(2) %></span>
             <label style="display:inline-flex; align-items:center; gap:4px; margin:0; text-transform:none; font-size:13px;">
               <input type="checkbox" name="delete_<%= item.id %>" value="1" style="width:auto;" /> Delete
@@ -41,6 +59,7 @@
     <form method="POST" action="/kitchen/shop/<%= shop.slug %>/food-menu-prices/add" class="toolbar" style="margin-bottom: 0;">
       <input type="text" name="name" placeholder="New item name" aria-label="New item name" required style="flex: 1; min-width: 160px;" />
       <input type="number" min="0.01" step="0.01" inputmode="decimal" name="price" placeholder="Weekday price" aria-label="Weekday price" required style="width: 140px;" />
+      <input type="number" min="0.01" step="0.01" inputmode="decimal" name="cost" placeholder="Cost" aria-label="Cost" style="width: 100px;" />
       <select name="category" aria-label="Category" style="width: 190px;">
         <% categoryOptions.forEach(function([key, label]) { %>
           <option value="<%= key %>"><%= label %></option>

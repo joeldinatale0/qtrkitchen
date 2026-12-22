@@ -3640,14 +3640,34 @@ function parseMenuPrice(value) {
   return Number.isFinite(cents) && cents > 0 ? cents : null;
 }
 
+// A cost can be left blank (null = not known); undefined means it isn't valid.
+function parseMenuCost(value) {
+  if (!String(value || "").trim()) return null;
+  return parseMenuPrice(value) || undefined;
+}
+
+function foodCogLimitPct() {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'food_cog_limit_pct'").get();
+  const pct = row ? Number(row.value) : NaN;
+  return pct >= 1 && pct <= 100 ? pct : 34;
+}
+
 app.get("/kitchen/shop/:slug/food-menu-prices", requireAuth, requireRole("kitchen"), (req, res) => {
   const shop = foodMenuShop(req.params.slug);
   if (!shop) return res.status(404).send("Shop not found");
   const items = db
     .prepare("SELECT * FROM food_menu_prices WHERE shop_slug = ? AND price_cents > 0 ORDER BY sort_order, id")
     .all(shop.slug);
+  const limitPct = foodCogLimitPct();
+  for (const item of items) {
+    item.cogPct = item.cost_cents === null ? null : (item.cost_cents / item.price_cents) * 100;
+    item.status = item.cogPct === null ? "missing" : item.cogPct > limitPct ? "out" : "within";
+  }
+  const countStatus = (status) => items.filter((i) => i.status === status).length;
   res.render("kitchen-shop-food-menu-prices", {
     shop,
+    limitPct,
+    counts: { within: countStatus("within"), out: countStatus("out"), missing: countStatus("missing") },
     categoryOptions: FOOD_MENU_CATEGORIES,
     categories: FOOD_MENU_CATEGORIES.map(([key, label]) => ({
       label,
@@ -3662,7 +3682,7 @@ app.post("/kitchen/shop/:slug/food-menu-prices", requireAuth, requireRole("kitch
   const shop = foodMenuShop(req.params.slug);
   if (!shop) return res.status(404).send("Shop not found");
   const items = db.prepare("SELECT * FROM food_menu_prices WHERE shop_slug = ?").all(shop.slug);
-  const update = db.prepare("UPDATE food_menu_prices SET name = ?, price_cents = ? WHERE id = ?");
+  const update = db.prepare("UPDATE food_menu_prices SET name = ?, price_cents = ?, cost_cents = ? WHERE id = ?");
   const del = db.prepare("DELETE FROM food_menu_prices WHERE id = ?");
   let skipped = false;
 
@@ -3675,15 +3695,30 @@ app.post("/kitchen/shop/:slug/food-menu-prices", requireAuth, requireRole("kitch
       if (req.body[`name_${item.id}`] === undefined) continue;
       const name = req.body[`name_${item.id}`].trim();
       const cents = parseMenuPrice(req.body[`price_${item.id}`]);
-      if (!name || cents === null) {
+      const cost = parseMenuCost(req.body[`cost_${item.id}`]);
+      if (!name || cents === null || cost === undefined) {
         skipped = true;
         continue;
       }
-      update.run(name, cents, item.id);
+      update.run(name, cents, cost, item.id);
     }
   })();
 
   res.redirect(`/kitchen/shop/${shop.slug}/food-menu-prices?${skipped ? "error" : "saved"}=1`);
+});
+
+// One limit for every shop.
+app.post("/kitchen/shop/:slug/food-menu-prices/limit", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = foodMenuShop(req.params.slug);
+  if (!shop) return res.status(404).send("Shop not found");
+  const pct = Number(req.body.limit_pct);
+  const ok = pct >= 1 && pct <= 100;
+  if (ok) {
+    db.prepare(
+      "INSERT INTO app_settings (key, value) VALUES ('food_cog_limit_pct', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run(String(pct));
+  }
+  res.redirect(`/kitchen/shop/${shop.slug}/food-menu-prices?${ok ? "saved" : "error"}=1`);
 });
 
 app.post("/kitchen/shop/:slug/food-menu-prices/add", requireAuth, requireRole("kitchen"), (req, res) => {
@@ -3692,14 +3727,15 @@ app.post("/kitchen/shop/:slug/food-menu-prices/add", requireAuth, requireRole("k
   const name = (req.body.name || "").trim();
   const cents = parseMenuPrice(req.body.price);
   const category = req.body.category;
-  const ok = name && cents !== null && FOOD_MENU_CATEGORIES.some(([key]) => key === category);
+  const cost = parseMenuCost(req.body.cost);
+  const ok = name && cents !== null && cost !== undefined && FOOD_MENU_CATEGORIES.some(([key]) => key === category);
   if (ok) {
     const { m } = db
       .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM food_menu_prices WHERE shop_slug = ? AND category = ?")
       .get(shop.slug, category);
     db.prepare(
-      "INSERT INTO food_menu_prices (shop_slug, category, name, price_cents, sort_order) VALUES (?, ?, ?, ?, ?)"
-    ).run(shop.slug, category, name, cents, m + 1);
+      "INSERT INTO food_menu_prices (shop_slug, category, name, price_cents, cost_cents, sort_order) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(shop.slug, category, name, cents, cost, m + 1);
   }
   res.redirect(`/kitchen/shop/${shop.slug}/food-menu-prices?${ok ? "saved" : "error"}=1`);
 });

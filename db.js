@@ -1025,135 +1025,155 @@ Object.entries(WAREHOUSE_ITEMS_BY_SHOP).forEach(([shopSlug, itemsByCategory]) =>
 
 // Starting prices are the full (undiscounted, in-store) weekday prices rung up
 // on Square between 22 Nov and 21 Dec 2026. Also seeded once per shop.
+// [name, price, cost]: cost is what the kitchen charged the shops in Dec 2026
+// where it makes the item, otherwise the figure in cogs-data.js. Combos add a
+// medium coffee. No third value = cost not known.
 const FOOD_MENU_PRICES_BY_SHOP = {
   essendon: {
-    breakfast: [["Bacon & egg muffin", 9.5]],
+    breakfast: [["Bacon & egg muffin", 9.5, 3.8]],
     toasties: [
-      ["Ham & cheese toastie", 9.5],
-      ["Chicken avo toastie", 15],
-      ["Mushroom toastie", 13],
+      ["Ham & cheese toastie", 9.5, 4],
+      ["Chicken avo toastie", 15, 5],
+      ["Mushroom toastie", 13, 4],
     ],
     wraps_pies: [
-      ["Sweet chilli chicken wrap", 14.9],
-      ["Halloumi pie", 9],
-      ["Spanakopita", 9.5],
+      ["Sweet chilli chicken wrap", 14.9, 4.8],
+      ["Halloumi pie", 9, 3.3],
+      ["Spanakopita", 9.5, 3.42],
     ],
     pastries: [
-      ["Croissant", 6.2],
-      ["Ham & cheese croissant", 9.5],
-      ["Almond croissant", 7.2],
-      ["Chocolate croissant", 6.4],
-      ["Dubai croissant", 9],
-      ["Chocolate twist", 5.5],
-      ["Danish", 6.2],
-      ["Scroll", 9],
-      ["Cronut", 6.5],
-      ["Jam donut", 6],
-      ["Portuguese tart", 5.5],
+      ["Croissant", 6.2, 1.94],
+      ["Ham & cheese croissant", 9.5, 4],
+      ["Almond croissant", 7.2, 2.69],
+      ["Chocolate croissant", 6.4, 2.04],
+      ["Dubai croissant", 9, 4.08],
+      ["Chocolate twist", 5.5, 2.24],
+      ["Danish", 6.2, 2.19],
+      ["Scroll", 9, 2.8],
+      ["Cronut", 6.5, 2.96],
+      ["Jam donut", 6, 2.5],
+      ["Portuguese tart", 5.5, 1.84],
     ],
     sweets: [
-      ["Carrot cake", 9],
-      ["Banana bread", 6.5],
-      ["Sweet muffin", 6.5],
-      ["Brownie", 6.5],
-      ["Cookie (choc chip or M&M)", 6.3],
+      ["Carrot cake", 9, 3],
+      ["Banana bread", 6.5, 2],
+      ["Sweet muffin", 6.5, 2.5],
+      ["Brownie", 6.5, 3.06],
+      ["Cookie (choc chip or M&M)", 6.3, 1.15],
       ["Cookie box", 12],
-      ["Protein ball", 4],
-      ["Protein balls, 3 pack", 10],
+      ["Protein ball", 4, 1.4],
+      ["Protein balls, 3 pack", 10, 4.2],
     ],
     grab_n_go: [
-      ["Nutella protein oats", 9.5],
-      ["Biscoff protein oats", 9.5],
-      ["Vanilla protein oats", 9],
-      ["Blueberry protein chia pudding", 9],
-      ["Mango protein chia pudding", 9],
-      ["Yoghurt & granola (all flavours)", 8.5],
+      ["Nutella protein oats", 9.5, 3],
+      ["Biscoff protein oats", 9.5, 3],
+      ["Vanilla protein oats", 9, 3],
+      ["Blueberry protein chia pudding", 9, 3],
+      ["Mango protein chia pudding", 9, 3],
+      ["Yoghurt & granola (all flavours)", 8.5, 3],
     ],
     coffee_combos: [
-      ["Bacon & egg muffin", 13],
-      ["Ham & cheese toastie", 13],
-      ["Ham & cheese croissant", 13],
+      ["Bacon & egg muffin", 13, 4.39],
+      ["Ham & cheese toastie", 13, 4.59],
+      ["Ham & cheese croissant", 13, 4.61],
     ],
   },
   highpoint: {
     breakfast: [
-      ["Bacon & egg muffin", 9.2],
-      ["Egg & bacon wrap", 9],
-      ["Egg & spinach wrap", 9],
+      ["Bacon & egg muffin", 9.2, 3.8],
+      ["Egg & bacon wrap", 9, 4.5],
+      ["Egg & spinach wrap", 9, 3.8],
       ["Egg & spinach muffin", 9],
     ],
     toasties: [
-      ["Ham & cheese toastie", 9],
-      ["Ham, cheese & tomato toastie", 9],
-      ["Cheese toastie", 8],
-      ["Cheese & tomato toastie", 8.5],
-      ["Chicken avo toastie", 14],
-      ["Chicken schnitzel & slaw toastie", 14],
-      ["Mushroom toastie", 12.5],
-      ["Veg toastie", 12.5],
-      ["Lamb ragu toastie", 16],
-      ["Birria toastie", 16],
+      ["Ham & cheese toastie", 9, 4],
+      ["Ham, cheese & tomato toastie", 9, 4],
+      ["Cheese toastie", 8, 3.5],
+      ["Cheese & tomato toastie", 8.5, 3.5],
+      ["Chicken avo toastie", 14, 5],
+      ["Chicken schnitzel & slaw toastie", 14, 5],
+      ["Mushroom toastie", 12.5, 4],
+      ["Veg toastie", 12.5, 4],
+      ["Lamb ragu toastie", 16, 7],
+      ["Birria toastie", 16, 5.5],
     ],
     wraps_pies: [
-      ["Sweet chilli chicken wrap", 12],
-      ["Chicken caesar wrap", 12],
-      ["Halloumi pie", 9],
-      ["Spanakopita", 9.2],
-      ["Pumpkin triangle", 8.5],
+      ["Sweet chilli chicken wrap", 12, 4.8],
+      ["Chicken caesar wrap", 12, 4],
+      ["Halloumi pie", 9, 3.3],
+      ["Spanakopita", 9.2, 3.42],
+      ["Pumpkin triangle", 8.5, 3.42],
     ],
     pastries: [
-      ["Croissant", 6.2],
-      ["Ham & cheese croissant", 9.5],
+      ["Croissant", 6.2, 1.94],
+      ["Ham & cheese croissant", 9.5, 4],
       ["Ham, cheese & tomato croissant", 9],
-      ["Almond croissant", 6.8],
-      ["Chocolate croissant", 6.2],
-      ["Chocolate twist", 5.2],
-      ["Danish", 6.2],
-      ["Scroll", 8],
-      ["Jam donut", 6],
+      ["Almond croissant", 6.8, 2.69],
+      ["Chocolate croissant", 6.2, 2.04],
+      ["Chocolate twist", 5.2, 2.24],
+      ["Danish", 6.2, 2.19],
+      ["Scroll", 8, 2.8],
+      ["Jam donut", 6, 2.5],
       ["Pastry box, 3 for $12", 12],
     ],
     sweets: [
-      ["Carrot cake", 9.2],
-      ["Banana bread", 6.5],
-      ["Sweet muffin", 6.5],
-      ["Brownie", 6.4],
-      ["Cookie (choc chip or M&M)", 6.2],
+      ["Carrot cake", 9.2, 3],
+      ["Banana bread", 6.5, 2],
+      ["Sweet muffin", 6.5, 2.5],
+      ["Brownie", 6.4, 3.06],
+      ["Cookie (choc chip or M&M)", 6.2, 1.15],
       ["Cookie box", 12],
-      ["Cookie packet", 12],
+      ["Cookie packet", 12, 5.9],
       ["Slices (all flavours)", 7],
-      ["Protein ball", 4.5],
-      ["Protein balls, 3 pack", 10],
+      ["Protein ball", 4.5, 1.4],
+      ["Protein balls, 3 pack", 10, 4.2],
     ],
     grab_n_go: [
-      ["Nutella protein oats", 8.5],
-      ["Biscoff protein oats", 8.5],
-      ["Vanilla protein oats", 8.5],
-      ["Berry protein chia", 8.5],
-      ["Mango protein chia", 8.5],
-      ["Yoghurt & granola (berry or mango)", 8],
-      ["GNG combo (any grab n go can)", 6],
+      ["Nutella protein oats", 8.5, 3],
+      ["Biscoff protein oats", 8.5, 3],
+      ["Vanilla protein oats", 8.5, 3],
+      ["Berry protein chia", 8.5, 3],
+      ["Mango protein chia", 8.5, 3],
+      ["Yoghurt & granola (berry or mango)", 8, 3],
+      ["GNG combo (any grab n go can)", 6, 3],
     ],
     coffee_combos: [
-      ["Bacon & egg muffin", 12.5],
-      ["Ham & cheese toastie", 12.5],
-      ["Ham & cheese croissant", 12.5],
-      ["Wrap", 12.5],
+      ["Bacon & egg muffin", 12.5, 4.39],
+      ["Ham & cheese toastie", 12.5, 4.59],
+      ["Ham & cheese croissant", 12.5, 4.61],
+      ["Wrap", 12.5, 5.39],
     ],
   },
 };
+const foodMenuNeedsCosts = !db
+  .prepare("PRAGMA table_info(food_menu_prices)")
+  .all()
+  .some((c) => c.name === "cost_cents");
+ensureColumn("food_menu_prices", "cost_cents", "INTEGER"); // NULL = cost not known yet
+
 const shopHasFoodMenuPrices = db.prepare("SELECT 1 FROM food_menu_prices WHERE shop_slug = ? LIMIT 1");
 const insertFoodMenuPrice = db.prepare(
-  "INSERT INTO food_menu_prices (shop_slug, category, name, price_cents, sort_order) VALUES (?, ?, ?, ?, ?)"
+  "INSERT INTO food_menu_prices (shop_slug, category, name, price_cents, cost_cents, sort_order) VALUES (?, ?, ?, ?, ?, ?)"
 );
-Object.entries(FOOD_MENU_PRICES_BY_SHOP).forEach(([shopSlug, itemsByCategory]) => {
-  if (shopHasFoodMenuPrices.get(shopSlug)) return;
-  Object.entries(itemsByCategory).forEach(([category, items]) => {
-    items.forEach(([name, priceDollars], i) => {
-      insertFoodMenuPrice.run(shopSlug, category, name, Math.round(priceDollars * 100), i);
+const fillFoodMenuCost = db.prepare(
+  "UPDATE food_menu_prices SET cost_cents = ? WHERE shop_slug = ? AND category = ? AND name = ? AND cost_cents IS NULL"
+);
+const toCents = (dollars) => (dollars === undefined ? null : Math.round(dollars * 100));
+db.transaction(() => {
+  Object.entries(FOOD_MENU_PRICES_BY_SHOP).forEach(([shopSlug, itemsByCategory]) => {
+    const seeded = Boolean(shopHasFoodMenuPrices.get(shopSlug));
+    Object.entries(itemsByCategory).forEach(([category, items]) => {
+      items.forEach(([name, price, cost], i) => {
+        if (!seeded) insertFoodMenuPrice.run(shopSlug, category, name, toCents(price), toCents(cost), i);
+        // Runs once, when the cost column is first added to an existing list.
+        else if (foodMenuNeedsCosts) fillFoodMenuCost.run(toCents(cost), shopSlug, category, name);
+      });
     });
   });
-});
+})();
+
+// Food whose cost is more than this % of its weekday price is flagged.
+db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('food_cog_limit_pct', '34')").run();
 
 function seedIfEmpty() {
   const userCount = db.prepare("SELECT COUNT(*) AS c FROM users").get().c;

@@ -998,3 +998,60 @@ table td {
     align-items: flex-start;
   }
 }
+
+/* Food Menu Prices: sell price, cost and COG range check */
+.fmp-name {
+  flex: 1 1 100%;
+}
+
+.fmp-money .admin-item-price {
+  width: 72px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.fmp-money,
+.fmp-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.fmp-limit {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fmp-limit label {
+  margin: 0;
+}
+
+.fmp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.fmp-status {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.fmp-within {
+  background: #e3efe2;
+  color: #22592a;
+}
+
+.fmp-out {
+  background: #f6e0de;
+  color: #8a2e2e;
+}
+
+.fmp-missing {
+  background: var(--warm-grey);
+}
