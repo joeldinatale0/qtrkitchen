@@ -766,10 +766,12 @@ function getBackfillStatus() {
 // re-saves that day's report snapshot so net sales stay consistent.
 //
 // Runs once automatically shortly after startup (app_settings flag
-// 'channel_backfill_done_v1'); a failed day is logged and retried on the
+// 'channel_backfill_done_v2'); a failed day is logged and retried on the
 // next startup instead of marking the whole thing done.
 const CHANNEL_BACKFILL_DAYS = 90;
-const CHANNEL_BACKFILL_FLAG = "channel_backfill_done_v1";
+// v2: re-run once after paid-but-OPEN orders of every channel (not just
+// Order Ahead) started counting as sales — see fetchSquareOrders.
+const CHANNEL_BACKFILL_FLAG = "channel_backfill_done_v2";
 let channelBackfillInProgress = false;
 let channelBackfillProgress = null;
 

@@ -1506,5 +1506,61 @@ seedParsIfEmpty();
 seedDelReIfEmpty();
 seedSalesTargetsIfEmpty();
 
+// One-off data fixes, each applied once (flagged in app_settings). Invoices
+// are built live from orders, so adding items here replaces the old invoice.
+function applyOrderFixes() {
+  const fixes = [
+    {
+      // Essendon paper goods delivered Thu 24 Dec 2026 but missing from the order.
+      key: "order_fix_essendon_paper_2026_12_24",
+      shopSlug: "essendon",
+      deliveryDate: "2026-12-24",
+      items: [
+        { name: "500ml Cans + Caps (100/box)", quantity: 4 },
+        { name: "80mm Lids (1,000/box)", quantity: 1 },
+        { name: "Uber bags (400/box)", quantity: 1 },
+        { name: "Small Lunchboxes (600/box)", quantity: 1 },
+        { name: "Straws (10,000/box)", quantity: 1 },
+        { name: "Napkins (3,000/box)", quantity: 1 },
+      ],
+    },
+  ];
+  for (const fix of fixes) {
+    if (db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(fix.key)) continue;
+    const shop = db.prepare("SELECT id FROM users WHERE slug = ?").get(fix.shopSlug);
+    if (!shop) continue;
+    db.transaction(() => {
+      let order = db.prepare("SELECT id FROM orders WHERE shop_id = ? AND delivery_date = ?").get(shop.id, fix.deliveryDate);
+      if (!order) {
+        const r = db
+          .prepare("INSERT INTO orders (shop_id, delivery_date, is_late, placed_by) VALUES (?, ?, 0, 'Invoice correction')")
+          .run(shop.id, fix.deliveryDate);
+        order = { id: r.lastInsertRowid };
+      }
+      for (const { name, quantity } of fix.items) {
+        const item = db
+          .prepare("SELECT i.id, i.name, i.unit FROM items i JOIN categories c ON c.id = i.category_id WHERE c.slug = 'paper' AND i.name = ?")
+          .get(name);
+        if (!item) throw new Error(`Order fix ${fix.key}: paper item "${name}" not found`);
+        const existing = db.prepare("SELECT id FROM order_items WHERE order_id = ? AND item_id = ?").get(order.id, item.id);
+        if (existing) {
+          db.prepare("UPDATE order_items SET quantity = quantity + ? WHERE id = ?").run(quantity, existing.id);
+        } else {
+          db.prepare("INSERT INTO order_items (order_id, item_id, name, unit, quantity) VALUES (?, ?, ?, ?, ?)").run(
+            order.id, item.id, item.name, item.unit, quantity
+          );
+        }
+      }
+      db.prepare("INSERT INTO app_settings (key, value) VALUES (?, ?)").run(fix.key, new Date().toISOString());
+    })();
+    console.log(`Applied order fix ${fix.key}`);
+  }
+}
+try {
+  applyOrderFixes();
+} catch (err) {
+  console.error("Order fixes failed:", err.message);
+}
+
 module.exports = db;
 module.exports.dbPath = dbPath;
