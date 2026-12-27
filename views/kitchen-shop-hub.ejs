@@ -45,6 +45,10 @@
       <span class="item-name">Current COGS</span>
       <a class="btn btn-small" href="/kitchen/shop/<%= shop.slug %>/cogs">Open</a>
     </div>
+    <div class="item-row">
+      <span class="item-name">Del Re Items &amp; Orders</span>
+      <a class="btn btn-small" href="/kitchen/delre-items?shop=<%= shop.slug %>">Open</a>
+    </div>
     <% if (shop.slug === 'essendon' || shop.slug === 'highpoint') { %>
       <div class="item-row">
         <span class="item-name">Food Menu Prices</span>

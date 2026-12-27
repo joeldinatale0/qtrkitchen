@@ -1,0 +1,140 @@
+<%- include('partials/head', { title: "Del Re Order — QTR Kitchen Ordering" }) %>
+<%- include('partials/topbar') %>
+
+<div class="eod-page">
+  <div class="eod-card">
+    <div class="eod-head">
+      <div class="eod-logo">
+        <div class="mark"></div>
+        <div class="wordmark">Coffee<br>QTR</div>
+      </div>
+      <span class="eod-pill"><%= currentUser.name %></span>
+    </div>
+
+    <h1 class="eod-title">Del Re Order</h1>
+    <p class="muted"><%= currentStaffMember.name %></p>
+
+    <p class="subtitle">
+      Count what's left of each item and enter it below (halves are fine, e.g. 0.5).
+      The order is worked out from the par level. Anything you don't count is left off the order.
+    </p>
+
+    <% if (error) { %>
+      <div class="wh-banner"><%= error %></div>
+    <% } %>
+
+    <form method="POST" action="/delre-order" id="drForm" class="wh-form-pad-bottom">
+      <% categories.forEach(function(cat) { %>
+        <h2 class="dr-cat"><%= cat.name %></h2>
+        <div class="card">
+          <% cat.items.forEach(function(item) { %>
+            <% var v = values['onhand_' + item.id]; %>
+            <div class="dr-row" data-par="<%= item.par_level %>">
+              <div class="dr-info">
+                <div class="wh-item-name"><%= item.name %></div>
+                <div class="wh-item-meta">Par <%= item.par_level %></div>
+                <div class="dr-status"></div>
+              </div>
+              <div class="dr-stepper">
+                <button type="button" class="dr-step" data-step="-1" aria-label="Less <%= item.name %>">&minus;</button>
+                <input
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step="any"
+                  name="onhand_<%= item.id %>"
+                  value="<%= v !== undefined ? v : '' %>"
+                  placeholder="–"
+                  aria-label="<%= item.name %> on hand"
+                />
+                <button type="button" class="dr-step" data-step="1" aria-label="More <%= item.name %>">+</button>
+              </div>
+            </div>
+          <% }) %>
+        </div>
+      <% }) %>
+
+      <h2 class="dr-cat">Anything else to order?</h2>
+      <div class="card">
+        <textarea name="extras" rows="3" placeholder="One item per line, e.g. Cocoa powder - 1"><%= extras %></textarea>
+      </div>
+
+      <div class="wh-sticky-submit no-print">
+        <div class="dr-summary" id="drSummary"></div>
+        <button class="btn btn-eod" type="submit">Submit &amp; get message</button>
+      </div>
+    </form>
+  </div>
+
+  <% if (recentOrders.length > 0) { %>
+    <div class="dr-recent">
+      <h2 class="dr-cat">Recent orders</h2>
+      <div class="card">
+        <% recentOrders.forEach(function(o) { %>
+          <div class="item-row">
+            <span class="item-name"><%= formatSubmittedAt(o.created_at) %><% if (o.submitted_by) { %> &mdash; <%= o.submitted_by %><% } %></span>
+            <a class="btn btn-small" href="/delre-order/<%= o.id %>">View</a>
+          </div>
+        <% }) %>
+      </div>
+    </div>
+  <% } %>
+</div>
+
+<script>
+  (function () {
+    var rows = Array.prototype.slice.call(document.querySelectorAll('.dr-row'));
+    var summary = document.getElementById('drSummary');
+
+    function orderQty(par, onHand) {
+      return Math.max(0, Math.ceil(Math.round((par - onHand) * 1000) / 1000));
+    }
+
+    function update() {
+      var toOrder = 0, notCounted = 0;
+      rows.forEach(function (row) {
+        var input = row.querySelector('input');
+        var status = row.querySelector('.dr-status');
+        var par = Number(row.getAttribute('data-par')) || 0;
+        var raw = input.value.trim();
+        var n = Number(raw);
+        row.classList.remove('dr-need', 'dr-ok');
+        if (raw === '' || !isFinite(n) || n < 0) {
+          notCounted++;
+          status.textContent = 'Not counted';
+          return;
+        }
+        var q = orderQty(par, n);
+        if (q > 0) {
+          toOrder++;
+          row.classList.add('dr-need');
+          status.textContent = 'Order ' + q;
+        } else {
+          row.classList.add('dr-ok');
+          status.textContent = 'At par';
+        }
+      });
+      summary.textContent = toOrder + ' to order' + (notCounted ? ' \u00b7 ' + notCounted + ' not counted' : '');
+    }
+
+    rows.forEach(function (row) {
+      var input = row.querySelector('input');
+      input.addEventListener('input', update);
+      row.querySelectorAll('.dr-step').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var step = Number(btn.getAttribute('data-step'));
+          var cur = input.value.trim() === '' ? null : Number(input.value);
+          var next;
+          if (cur === null || !isFinite(cur)) next = step > 0 ? 1 : 0;
+          else next = Math.max(0, Math.round((cur + step) * 100) / 100);
+          input.value = next;
+          update();
+        });
+      });
+    });
+    update();
+  })();
+</script>
+
+</body>
+</html>
