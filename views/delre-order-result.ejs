@@ -1,0 +1,78 @@
+<%- include('partials/head', { title: "Del Re Order — " + order.shop_name }) %>
+<%- include('partials/topbar') %>
+
+<div class="eod-page">
+  <div class="eod-card">
+    <p class="muted"><a href="/delre-order">&larr; New count</a></p>
+    <h1 class="eod-title">Del Re Order</h1>
+    <p class="muted">
+      <%= order.shop_name %> &mdash; <%= formatSubmittedAt(order.created_at) %><% if (order.submitted_by) { %> &mdash; <%= order.submitted_by %><% } %>
+    </p>
+
+    <% if (justSubmitted) { %>
+      <div class="success-banner">Count saved.</div>
+    <% } %>
+
+    <% if (order.message_text) { %>
+      <p class="subtitle">Copy this and text it to Del Re.</p>
+      <button class="btn btn-eod dr-copy" type="button" id="copyBtn">Copy message</button>
+      <pre class="dr-message" id="drMessage"><%= order.message_text %></pre>
+    <% } else { %>
+      <div class="wh-banner">Nothing to order &mdash; everything counted is at or above par.</div>
+    <% } %>
+
+    <% if (order.notCounted.length > 0) { %>
+      <h2 class="dr-cat">Not counted (left off the order)</h2>
+      <div class="card">
+        <p style="margin: 0;"><%= order.notCounted.map(function (i) { return i.name; }).join(', ') %></p>
+      </div>
+    <% } %>
+
+    <h2 class="dr-cat">Full count</h2>
+    <div class="card">
+      <table class="wh-order-table">
+        <thead>
+          <tr><th>Item</th><th class="wh-num">On hand</th><th class="wh-num">Par</th><th class="wh-num">Order</th></tr>
+        </thead>
+        <tbody>
+          <% var lastCat = null; %>
+          <% order.items.forEach(function(i) { %>
+            <% if (i.category && i.category !== lastCat) { lastCat = i.category; %>
+              <tr class="wh-category-row"><td colspan="4"><%= i.category %></td></tr>
+            <% } %>
+            <tr>
+              <td><%= i.name %></td>
+              <td class="wh-num"><%= i.current_stock === null ? '—' : formatQty(i.current_stock) %></td>
+              <td class="wh-num"><%= i.par_level === null ? '' : formatQty(i.par_level) %></td>
+              <td class="wh-num"><%= i.quantity > 0 ? i.quantity : '' %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<% if (order.message_text) { %>
+<script>
+  document.getElementById('copyBtn').addEventListener('click', async function () {
+    var btn = this;
+    var text = document.getElementById('drMessage').textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = 'Copied!';
+    } catch (e) {
+      var range = document.createRange();
+      range.selectNodeContents(document.getElementById('drMessage'));
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = 'Selected — tap Copy';
+    }
+    setTimeout(function () { btn.textContent = 'Copy message'; }, 2500);
+  });
+</script>
+<% } %>
+
+</body>
+</html>

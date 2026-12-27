@@ -1055,3 +1055,129 @@ table td {
 .fmp-missing {
   background: var(--warm-grey);
 }
+
+/* ---------- Del Re Order (count on hand -> order from par) ---------- */
+
+.dr-cat {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 15px;
+  margin-top: 28px;
+}
+
+.dr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 10px;
+  margin: 0 -10px;
+  border-bottom: 1px solid var(--qtr-baby-blue);
+  border-radius: 8px;
+}
+
+.dr-row:last-child {
+  border-bottom: none;
+}
+
+.dr-info {
+  min-width: 0;
+}
+
+.dr-status {
+  font-size: 13px;
+  margin-top: 2px;
+  opacity: 0.5;
+}
+
+.dr-row.dr-need {
+  background: #fdecc8;
+}
+
+.dr-row.dr-need .dr-status {
+  opacity: 1;
+  font-weight: 700;
+  color: var(--qtr-burgundy);
+}
+
+.dr-row.dr-ok .dr-status {
+  opacity: 0.6;
+}
+
+.dr-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dr-step {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--qtr-baby-blue);
+  background: var(--qtr-cream);
+  color: var(--qtr-burgundy);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.dr-stepper input[type="number"] {
+  width: 64px;
+  font-size: 1.2rem;
+  padding: 10px 4px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px solid var(--qtr-baby-blue);
+  -moz-appearance: textfield;
+}
+
+.dr-stepper input[type="number"]::-webkit-outer-spin-button,
+.dr-stepper input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.dr-summary {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--qtr-burgundy);
+}
+
+.dr-copy {
+  width: 100%;
+  font-size: 18px;
+  padding: 18px;
+  margin-bottom: 16px;
+}
+
+.dr-message {
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 15px;
+  background: var(--qtr-cream);
+  border: 1px solid var(--qtr-baby-blue);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 0 0 8px;
+}
+
+.dr-recent {
+  max-width: 640px;
+  margin: 24px auto 0;
+  padding: 0 16px;
+}
+
+@media (max-width: 400px) {
+  .dr-step {
+    width: 40px;
+    height: 40px;
+  }
+  .dr-stepper input[type="number"] {
+    width: 56px;
+  }
+}

@@ -59,6 +59,7 @@ const {
   listLoyaltyMembers,
 } = require("./snapshot-jobs");
 const { runLabourAudit, getLabourAuditStatus } = require("./labour-audit");
+const delre = require("./delre");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -764,6 +765,7 @@ app.use((req, res, next) => {
   res.locals.currentUser = req.session.user || null;
   res.locals.currentStaffMember = req.session.staffMember || null;
   res.locals.formatDate = formatDate;
+  res.locals.formatSubmittedAt = delre.formatSubmittedAt;
   next();
 });
 
@@ -782,7 +784,7 @@ app.get("/", (req, res) => {
 });
 
 app.get("/choose-ordering", requireAuth, requireRole("shop"), (req, res) => {
-  res.render("choose-ordering");
+  res.render("choose-ordering", { hasDelre: delre.shopHasDelre(db, req.session.user.id) });
 });
 
 app.get("/login", (req, res) => {
@@ -1311,6 +1313,56 @@ app.get("/warehouse-order/history/:id", requireAuth, requireRole("shop"), (req, 
     copyText: buildWarehouseOrderCopyText(req.session.user.name, order, groupedEntries),
     readOnly: true,
   });
+});
+
+// ---------- Shop: Del Re order (count on hand -> order from par -> text message) ----------
+// Shown to any shop that has an active Del Re list (Essendon for now). Order
+// quantities are worked out live in the browser and again here on submit, so
+// the saved order never depends on the client's maths.
+
+function delreShop(req) {
+  return { id: req.session.user.id, name: req.session.user.name, slug: req.session.user.slug };
+}
+
+function recentDelreOrders(shopId, limit = 5) {
+  return db
+    .prepare("SELECT id, created_at, submitted_by FROM delre_orders WHERE shop_id = ? ORDER BY id DESC LIMIT ?")
+    .all(shopId, limit);
+}
+
+app.get("/delre-order", requireAuth, requireRole("shop"), (req, res) => {
+  const shop = delreShop(req);
+  if (!delre.shopHasDelre(db, shop.id)) return res.redirect("/choose-ordering");
+  res.render("delre-order", {
+    categories: delre.getShopItemsByCategory(db, shop.id),
+    recentOrders: recentDelreOrders(shop.id),
+    error: null,
+    values: {},
+    extras: "",
+  });
+});
+
+app.post("/delre-order", requireAuth, requireRole("shop"), (req, res) => {
+  const shop = delreShop(req);
+  if (!delre.shopHasDelre(db, shop.id)) return res.redirect("/choose-ordering");
+  const order = delre.buildOrderFromCount(db, shop, req.body);
+  if (order.countedCount === 0 && order.extras.length === 0) {
+    return res.render("delre-order", {
+      categories: delre.getShopItemsByCategory(db, shop.id),
+      recentOrders: recentDelreOrders(shop.id),
+      error: "Nothing was counted. Enter what's on hand for at least one item.",
+      values: req.body,
+      extras: req.body.extras || "",
+    });
+  }
+  const orderId = delre.saveOrder(db, shop, req.session.staffMember.name, order);
+  res.redirect(`/delre-order/${orderId}?submitted=1`);
+});
+
+app.get("/delre-order/:id", requireAuth, requireRole("shop"), (req, res) => {
+  const order = delre.getOrder(db, parseInt(req.params.id, 10));
+  if (!order || order.shop_id !== req.session.user.id) return res.redirect("/delre-order");
+  res.render("delre-order-result", { order, justSubmitted: req.query.submitted === "1", formatQty: delre.formatQty });
 });
 
 app.get("/order", requireAuth, requireRole("shop"), (req, res) => {
@@ -3613,6 +3665,100 @@ app.post("/kitchen/warehouse-items/:shopSlug/add", requireAuth, requireRole("kit
   }
 
   res.redirect(`/kitchen/warehouse-items?shop=${req.params.shopSlug}&saved=1`);
+});
+
+// ---------- Kitchen: Del Re items and par levels, per shop ----------
+// Items are never deleted (past orders reference them); untick Active to
+// take one off a shop's count page.
+
+function kitchenShopBySlug(slug) {
+  return db.prepare("SELECT * FROM users WHERE role = 'shop' AND slug = ?").get(slug);
+}
+
+app.get("/kitchen/delre-items", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shops = db.prepare("SELECT * FROM users WHERE role = 'shop' ORDER BY name").all();
+  const shop = req.query.shop ? shops.find((s) => s.slug === req.query.shop) : null;
+  if (!shop) {
+    return res.render("kitchen-delre-items", { shops, shop: null });
+  }
+  const recentOrders = db
+    .prepare("SELECT id FROM delre_orders WHERE shop_id = ? ORDER BY id DESC LIMIT 10")
+    .all(shop.id)
+    .map((o) => delre.getOrder(db, o.id));
+  res.render("kitchen-delre-items", {
+    shops,
+    shop,
+    header: delre.getShopHeader(db, shop),
+    categories: delre.getCategories(db),
+    groups: delre.getShopItemsByCategory(db, shop.id, { includeInactive: true }),
+    recentOrders,
+    formatQty: delre.formatQty,
+    saved: req.query.saved === "1",
+  });
+});
+
+app.post("/kitchen/delre-items/:slug", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = kitchenShopBySlug(req.params.slug);
+  if (!shop) return res.redirect("/kitchen/delre-items");
+  const categoryIds = new Set(delre.getCategories(db).map((c) => c.id));
+  const items = db.prepare("SELECT id, category_id FROM delre_items WHERE shop_id = ?").all(shop.id);
+  const update = db.prepare(
+    "UPDATE delre_items SET name = ?, category_id = ?, par_level = ?, sort_order = ?, active = ? WHERE id = ? AND shop_id = ?"
+  );
+  const updateCat = db.prepare("UPDATE delre_categories SET name = ?, sort_order = ? WHERE id = ?");
+  db.transaction(() => {
+    delre.setShopHeader(db, shop.slug, req.body.header);
+    for (const item of items) {
+      const name = (req.body[`name_${item.id}`] || "").trim();
+      if (!name) continue;
+      const catId = parseInt(req.body[`category_${item.id}`], 10);
+      const par = Number(req.body[`par_${item.id}`]);
+      const sort = parseInt(req.body[`sort_${item.id}`], 10);
+      update.run(
+        name,
+        categoryIds.has(catId) ? catId : item.category_id,
+        Number.isFinite(par) && par >= 0 ? par : 0,
+        Number.isFinite(sort) ? sort : 0,
+        req.body[`active_${item.id}`] ? 1 : 0,
+        item.id,
+        shop.id
+      );
+    }
+    for (const catId of categoryIds) {
+      const name = (req.body[`catname_${catId}`] || "").trim();
+      const sort = parseInt(req.body[`catsort_${catId}`], 10);
+      if (name) updateCat.run(name, Number.isFinite(sort) ? sort : 0, catId);
+    }
+  })();
+  res.redirect(`/kitchen/delre-items?shop=${shop.slug}&saved=1`);
+});
+
+app.post("/kitchen/delre-items/:slug/add", requireAuth, requireRole("kitchen"), (req, res) => {
+  const shop = kitchenShopBySlug(req.params.slug);
+  if (!shop) return res.redirect("/kitchen/delre-items");
+  const name = (req.body.name || "").trim();
+  const catId = parseInt(req.body.category_id, 10);
+  const cat = db.prepare("SELECT id FROM delre_categories WHERE id = ?").get(catId);
+  if (name && cat) {
+    const par = Number(req.body.par_level);
+    const maxSort = db
+      .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM delre_items WHERE shop_id = ? AND category_id = ?")
+      .get(shop.id, cat.id).m;
+    db.prepare(
+      "INSERT INTO delre_items (shop_id, category_id, name, unit, par_level, active, sort_order) VALUES (?, ?, ?, 'ea', ?, 1, ?)"
+    ).run(shop.id, cat.id, name, Number.isFinite(par) && par >= 0 ? par : 0, maxSort + 1);
+  }
+  res.redirect(`/kitchen/delre-items?shop=${shop.slug}&saved=1`);
+});
+
+app.post("/kitchen/delre-categories/add", requireAuth, requireRole("kitchen"), (req, res) => {
+  const name = (req.body.name || "").trim();
+  if (name) {
+    const maxSort = db.prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM delre_categories").get().m;
+    db.prepare("INSERT INTO delre_categories (name, sort_order) VALUES (?, ?)").run(name, maxSort + 1);
+  }
+  const shop = kitchenShopBySlug(req.body.shop);
+  res.redirect(shop ? `/kitchen/delre-items?shop=${shop.slug}&saved=1` : "/kitchen/delre-items");
 });
 
 // ---------- Food menu prices ----------

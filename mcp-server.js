@@ -1443,31 +1443,66 @@ function searchDelreOrders({ shops, start, end }) {
   if (!validDateRange(start, end)) return "Invalid date range — start must be <= end, both YYYY-MM-DD.";
   const resolvedShops = resolveShops(shops);
   const placeholders = resolvedShops.map(() => "?").join(",");
+  // created_at is UTC; filter and show on the Melbourne calendar day (AEST/AEDT).
+  const melb = (createdAt) => {
+    const d = new Date(String(createdAt).replace(" ", "T") + "Z");
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Australia/Melbourne",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      })
+        .formatToParts(d)
+        .map((p) => [p.type, p.value])
+    );
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+  };
   const orders = db
     .prepare(
-      `SELECT o.id, o.created_at, u.slug AS shop_slug, u.name AS shop_name
+      `SELECT o.id, o.created_at, o.submitted_by, o.extra_notes, u.slug AS shop_slug, u.name AS shop_name
        FROM delre_orders o
        JOIN users u ON u.id = o.shop_id
-       WHERE u.slug IN (${placeholders}) AND substr(o.created_at, 1, 10) >= ? AND substr(o.created_at, 1, 10) <= ?
+       WHERE u.slug IN (${placeholders}) AND o.created_at >= date(?, '-1 day') AND o.created_at < date(?, '+2 days')
        ORDER BY o.created_at DESC`
     )
-    .all(...resolvedShops, start, end);
+    .all(...resolvedShops, start, end)
+    .map((o) => ({ ...o, created_local: melb(o.created_at) }))
+    .filter((o) => o.created_local.slice(0, 10) >= start && o.created_local.slice(0, 10) <= end);
 
   if (orders.length === 0) return `No Del Re orders found for ${resolvedShops.join(", ")} between ${start} and ${end}.`;
 
   const getItems = db.prepare(
-    `SELECT oi.name, oi.unit, oi.current_stock, oi.quantity
+    `SELECT oi.name, oi.category, oi.par_level, oi.current_stock, oi.quantity
      FROM delre_order_items oi
      WHERE oi.order_id = ?
      ORDER BY oi.id`
   );
+  const fmt = (n) => (n === null || n === undefined ? "?" : Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
 
-  const lines = [`DEL RE ORDERS (separate wholesale supplier, no $ pricing tracked here) — ${start} to ${end}`, ""];
+  const lines = [
+    `DEL RE ORDERS (separate wholesale supplier, no $ pricing tracked) — ${start} to ${end}`,
+    `Each line: item — on hand / par → ordered. Order = par − on hand, rounded up; uncounted items are never ordered.`,
+    "",
+  ];
   for (const o of orders) {
-    lines.push(`${o.shop_name} — submitted ${o.created_at}`);
-    for (const item of getItems.all(o.id)) {
-      lines.push(`    ${item.quantity} ${item.unit} ${item.name}${item.current_stock !== null ? ` (had ${item.current_stock} on hand)` : ""}`);
+    lines.push(`${o.shop_name} — submitted ${o.created_local} (Melbourne)${o.submitted_by ? ` by ${o.submitted_by}` : ""}`);
+    const items = getItems.all(o.id);
+    const ordered = items.filter((i) => i.quantity > 0);
+    const counted = items.filter((i) => i.current_stock !== null && i.quantity === 0);
+    const notCounted = items.filter((i) => i.current_stock === null);
+    lines.push(ordered.length ? "  Ordered:" : "  Ordered: nothing from the list");
+    for (const i of ordered) {
+      lines.push(`    ${i.name}${i.category ? ` [${i.category}]` : ""} — on hand ${fmt(i.current_stock)}${i.par_level !== null ? ` / par ${fmt(i.par_level)}` : ""} → ordered ${i.quantity}`);
     }
+    if (counted.length) {
+      lines.push(`  Counted, at or above par (not ordered): ${counted.map((i) => `${i.name} (${fmt(i.current_stock)}${i.par_level !== null ? `/${fmt(i.par_level)}` : ""})`).join(", ")}`);
+    }
+    if (notCounted.length) lines.push(`  Not counted: ${notCounted.map((i) => i.name).join(", ")}`);
+    if (o.extra_notes) lines.push(`  Other (free text): ${o.extra_notes.split(/\r?\n/).join("; ")}`);
     lines.push("");
   }
   return lines.join("\n");
@@ -1648,7 +1683,7 @@ function getServer() {
             "- search_no_shows: flags anyone rostered who hasn't clocked in — today (once their start time's passed) or a past range.",
             "- search_invoices: what a shop was charged by the central kitchen (food/paper goods/grab n go), by week.",
             "- search_kitchen_orders: raw quantities a shop ordered from the central kitchen (not the $ invoice view).",
-            "- search_delre_orders: orders/stock submitted to Del Re, a separate wholesale supplier (no $ pricing tracked).",
+            "- search_delre_orders: Del Re orders (separate wholesale supplier): on-hand counts, pars and quantities ordered per item (no $ pricing tracked).",
             "- search_stock_checks: par levels, current stock counted, and shortfalls — Essendon only so far.",
             "- search_catering: catering/event orders (manual + Square checkout), by event date.",
             "- search_eod_cash: daily till reconciliation (cash/EFTPOS/Uber sales, discrepancies) per shop.",
@@ -1865,7 +1900,7 @@ function getServer() {
     "search_delre_orders",
     {
       description:
-        "Search orders/stock submitted to Del Re, a separate wholesale supplier independent of the central kitchen catalog. No $ pricing is tracked for Del Re items. Read-only.",
+        "Search Del Re orders (a separate wholesale supplier, independent of the central kitchen). For each submission: who submitted it and when, each item's on-hand count, par and quantity ordered, items counted but not needed, items not counted, and free-text extras. Use for questions like \"what did Essendon order from Del Re last week\". No $ pricing is tracked. Read-only.",
       inputSchema: { shops: shopsField, start: startField, end: endField },
     },
     async (args) => ({ content: [{ type: "text", text: searchDelreOrders(args) }] })

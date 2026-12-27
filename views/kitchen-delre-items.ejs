@@ -1,0 +1,125 @@
+<%- include('partials/head', { title: "Del Re Items" + (shop ? " — " + shop.name : "") }) %>
+<%- include('partials/topbar') %>
+
+<div class="container">
+  <% if (!shop) { %>
+    <p class="muted"><a href="/kitchen">&larr; Hub</a></p>
+    <h1>Del Re Items</h1>
+    <p class="subtitle">Choose a store to edit its Del Re list and par levels. A store's Del Re Order page appears once it has at least one active item.</p>
+    <div class="store-grid">
+      <% shops.forEach(function(s) { %>
+        <a class="store-tile" href="/kitchen/delre-items?shop=<%= s.slug %>"><%= s.name %></a>
+      <% }) %>
+    </div>
+  <% } else { %>
+    <p class="muted"><a href="/kitchen/delre-items">&larr; All stores</a></p>
+    <h1>Del Re Items — <%= shop.name %></h1>
+    <p class="subtitle">
+      Order = par minus what staff count on hand, rounded up. Untick Active to take an item off the count page
+      (it stays in past orders). Lower sort numbers show first within a category.
+    </p>
+
+    <% if (saved) { %>
+      <div class="success-banner">Saved.</div>
+    <% } %>
+
+    <form method="POST" action="/kitchen/delre-items/<%= shop.slug %>">
+      <h2>Message heading</h2>
+      <div class="card">
+        <input type="text" name="header" value="<%= header %>" style="width: 100%;" />
+        <p class="muted" style="margin: 8px 0 0;">First line of the text message sent to Del Re.</p>
+      </div>
+
+      <% if (groups.length === 0) { %>
+        <div class="card"><p class="muted">No Del Re items for this store yet. Add one below.</p></div>
+      <% } %>
+
+      <% groups.forEach(function(g) { %>
+        <h2><%= g.name %></h2>
+        <div class="card">
+          <div class="admin-item-row muted" style="font-size: 12px;">
+            <span style="flex: 1; min-width: 160px;">Item</span>
+            <span style="width: 160px;">Category</span>
+            <span style="width: 80px;">Par</span>
+            <span style="width: 70px;">Sort</span>
+            <span>Active</span>
+          </div>
+          <% g.items.forEach(function(item) { %>
+            <div class="admin-item-row" style="<%= item.active ? '' : 'opacity: 0.5;' %>">
+              <input type="text" name="name_<%= item.id %>" value="<%= item.name %>" style="flex: 1; min-width: 160px;" />
+              <select name="category_<%= item.id %>" style="width: 160px;">
+                <% categories.forEach(function(c) { %>
+                  <option value="<%= c.id %>" <%= c.id === item.category_id ? 'selected' : '' %>><%= c.name %></option>
+                <% }) %>
+              </select>
+              <input type="number" min="0" step="any" name="par_<%= item.id %>" value="<%= formatQty(item.par_level || 0) %>" style="width: 80px;" title="Par level" />
+              <input type="number" step="1" name="sort_<%= item.id %>" value="<%= item.sort_order %>" style="width: 70px;" title="Sort order" />
+              <label style="display:inline-flex; align-items:center; gap:4px; margin:0; text-transform:none; font-size:13px;">
+                <input type="checkbox" name="active_<%= item.id %>" value="1" <%= item.active ? 'checked' : '' %> style="width:auto;" /> Active
+              </label>
+            </div>
+          <% }) %>
+        </div>
+      <% }) %>
+
+      <h2>Categories (shared by all stores)</h2>
+      <div class="card">
+        <% categories.forEach(function(c) { %>
+          <div class="admin-item-row">
+            <input type="text" name="catname_<%= c.id %>" value="<%= c.name %>" style="flex: 1; min-width: 160px;" />
+            <input type="number" step="1" name="catsort_<%= c.id %>" value="<%= c.sort_order %>" style="width: 70px;" title="Sort order" />
+          </div>
+        <% }) %>
+      </div>
+
+      <button class="btn btn-filled" type="submit">Save Changes</button>
+    </form>
+
+    <h2 style="margin-top: 40px;">Add Item</h2>
+    <div class="card">
+      <form method="POST" action="/kitchen/delre-items/<%= shop.slug %>/add" class="toolbar" style="margin-bottom: 0;">
+        <input type="text" name="name" placeholder="New item name" required style="flex: 1; min-width: 160px;" />
+        <select name="category_id" style="width: 190px;">
+          <% categories.forEach(function(c) { %>
+            <option value="<%= c.id %>"><%= c.name %></option>
+          <% }) %>
+        </select>
+        <input type="number" min="0" step="any" name="par_level" placeholder="Par" required style="width: 90px;" />
+        <button class="btn btn-small" type="submit">Add Item</button>
+      </form>
+    </div>
+
+    <h2 style="margin-top: 40px;">Add Category</h2>
+    <div class="card">
+      <form method="POST" action="/kitchen/delre-categories/add" class="toolbar" style="margin-bottom: 0;">
+        <input type="hidden" name="shop" value="<%= shop.slug %>" />
+        <input type="text" name="name" placeholder="Category name" required style="flex: 1; min-width: 160px;" />
+        <button class="btn btn-small" type="submit">Add Category</button>
+      </form>
+    </div>
+
+    <h2 style="margin-top: 40px;">Recent Del Re orders</h2>
+    <div class="card">
+      <% if (recentOrders.length === 0) { %>
+        <p class="muted">No orders yet.</p>
+      <% } %>
+      <% recentOrders.forEach(function(o) { %>
+        <details style="padding: 8px 0; border-bottom: 1px solid var(--warm-grey);">
+          <summary>
+            <%= formatSubmittedAt(o.created_at) %><% if (o.submitted_by) { %> &mdash; <%= o.submitted_by %><% } %>
+            &mdash; <%= o.toOrder.length %> item<%= o.toOrder.length === 1 ? '' : 's' %><% if (o.extras.length) { %> + <%= o.extras.length %> other<% } %>
+            <% if (o.notCounted.length) { %><span class="muted"> (<%= o.notCounted.length %> not counted)</span><% } %>
+          </summary>
+          <% if (o.message_text) { %>
+            <pre class="dr-message" style="margin-top: 8px;"><%= o.message_text %></pre>
+          <% } else { %>
+            <p class="muted">Nothing ordered.</p>
+          <% } %>
+        </details>
+      <% }) %>
+    </div>
+  <% } %>
+</div>
+
+</body>
+</html>

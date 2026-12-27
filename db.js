@@ -671,6 +671,13 @@ function ensureColumn(table, column, definition) {
   }
 }
 ensureColumn("items", "par_level", "INTEGER");
+// Del Re: each shop has its own item list and pars; orders keep the count.
+ensureColumn("delre_items", "shop_id", "INTEGER REFERENCES users(id)");
+ensureColumn("delre_orders", "submitted_by", "TEXT");
+ensureColumn("delre_orders", "extra_notes", "TEXT");
+ensureColumn("delre_orders", "message_text", "TEXT");
+ensureColumn("delre_order_items", "category", "TEXT");
+ensureColumn("delre_order_items", "par_level", "REAL");
 ensureColumn("orders", "is_late", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("order_items", "current_stock", "INTEGER");
 ensureColumn("shop_item_pars", "par_level_weekend", "INTEGER");
@@ -1560,6 +1567,11 @@ try {
   applyOrderFixes();
 } catch (err) {
   console.error("Order fixes failed:", err.message);
+}
+try {
+  if (require("./delre").applyEssendonList(db)) console.log("Applied Essendon Del Re list");
+} catch (err) {
+  console.error("Essendon Del Re list setup failed:", err.message);
 }
 
 module.exports = db;
