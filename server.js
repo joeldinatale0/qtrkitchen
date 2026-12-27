@@ -864,15 +864,45 @@ app.post("/staff-login/choose-store", (req, res) => {
 });
 
 // ---------- Shop: pick a delivery date, then place order ----------
+// One orders row per shop + delivery date holds Food, Paper Goods and Grab n
+// Go lines together. Each area only counts as "ordered" (on the date picker,
+// and as an edit in its order email) when that row has lines of its own.
+const AREA_ITEM_CLAUSE = {
+  food: "(oi.item_id IS NULL OR (c.slug != 'paper' AND c.slug != 'cans'))",
+  paper: "c.slug = 'paper'",
+  cans: "c.slug = 'cans'",
+};
+
+function orderHasArea(orderId, area) {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM order_items oi
+         LEFT JOIN items i ON i.id = oi.item_id LEFT JOIN categories c ON c.id = i.category_id
+         WHERE oi.order_id = ? AND ${AREA_ITEM_CLAUSE[area]} LIMIT 1`
+      )
+      .get(orderId)
+  );
+}
+
+function upcomingOrdersForArea(shopId, area) {
+  return db
+    .prepare(
+      `SELECT o.delivery_date, o.is_late, o.status FROM orders o
+       WHERE o.shop_id = ? AND o.delivery_date >= ?
+         AND EXISTS (
+           SELECT 1 FROM order_items oi
+           LEFT JOIN items i ON i.id = oi.item_id LEFT JOIN categories c ON c.id = i.category_id
+           WHERE oi.order_id = o.id AND ${AREA_ITEM_CLAUSE[area]}
+         )
+       ORDER BY o.delivery_date ASC`
+    )
+    .all(shopId, tomorrow());
+}
+
 
 app.get("/order/select-date", requireAuth, requireRole("shop"), (req, res) => {
-  const upcoming = db
-    .prepare(
-      `SELECT delivery_date, is_late, status FROM orders
-       WHERE shop_id = ? AND delivery_date >= ?
-       ORDER BY delivery_date ASC`
-    )
-    .all(req.session.user.id, tomorrow());
+  const upcoming = upcomingOrdersForArea(req.session.user.id, "food");
 
   res.render("order-select-date", {
     minDate: tomorrow(),
@@ -1451,7 +1481,7 @@ app.post("/order", requireAuth, requireRole("shop"), (req, res) => {
   let order = db
     .prepare("SELECT * FROM orders WHERE shop_id = ? AND delivery_date = ?")
     .get(shopId, deliveryDate);
-  const isEdit = !!order;
+  const isEdit = !!order && orderHasArea(order.id, "food");
 
   if (order) {
     db.prepare(
@@ -1553,13 +1583,7 @@ app.get("/order/complete", requireAuth, requireRole("shop"), (req, res) => {
 // write and delete so the two areas never touch each other's lines.
 
 app.get("/order/paper-goods/select-date", requireAuth, requireRole("shop"), (req, res) => {
-  const upcoming = db
-    .prepare(
-      `SELECT delivery_date, is_late, status FROM orders
-       WHERE shop_id = ? AND delivery_date >= ?
-       ORDER BY delivery_date ASC`
-    )
-    .all(req.session.user.id, tomorrow());
+  const upcoming = upcomingOrdersForArea(req.session.user.id, "paper");
 
   res.render("order-select-date", { minDate: tomorrow(), upcoming, area: "paper" });
 });
@@ -1633,7 +1657,7 @@ app.post("/order/paper-goods", requireAuth, requireRole("shop"), (req, res) => {
   const parItemIds = new Set(parRows.map((p) => p.item_id));
 
   let order = db.prepare("SELECT * FROM orders WHERE shop_id = ? AND delivery_date = ?").get(shopId, deliveryDate);
-  const isEdit = !!order;
+  const isEdit = !!order && orderHasArea(order.id, "paper");
 
   if (order) {
     db.prepare(
@@ -1704,13 +1728,7 @@ app.get("/order/paper-goods/complete", requireAuth, requireRole("shop"), (req, r
 // write and delete so this area never touches Food's or Paper Goods' lines.
 
 app.get("/order/grab-n-go/select-date", requireAuth, requireRole("shop"), (req, res) => {
-  const upcoming = db
-    .prepare(
-      `SELECT delivery_date, is_late, status FROM orders
-       WHERE shop_id = ? AND delivery_date >= ?
-       ORDER BY delivery_date ASC`
-    )
-    .all(req.session.user.id, tomorrow());
+  const upcoming = upcomingOrdersForArea(req.session.user.id, "cans");
 
   res.render("order-select-date", { minDate: tomorrow(), upcoming, area: "cans" });
 });
@@ -1784,7 +1802,7 @@ app.post("/order/grab-n-go", requireAuth, requireRole("shop"), (req, res) => {
   const parItemIds = new Set(parRows.map((p) => p.item_id));
 
   let order = db.prepare("SELECT * FROM orders WHERE shop_id = ? AND delivery_date = ?").get(shopId, deliveryDate);
-  const isEdit = !!order;
+  const isEdit = !!order && orderHasArea(order.id, "cans");
 
   if (order) {
     db.prepare(
