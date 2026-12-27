@@ -1520,6 +1520,7 @@ function applyOrderFixes() {
     {
       // Essendon paper goods delivered Thu 24 Dec 2026 but missing from the order.
       key: "order_fix_essendon_paper_2026_12_24",
+      category: "paper",
       shopSlug: "essendon",
       deliveryDate: "2026-12-24",
       items: [
@@ -1531,24 +1532,123 @@ function applyOrderFixes() {
         { name: "Napkins (3,000/box)", quantity: 1 },
       ],
     },
+    // Grab n Go deliveries for Mon 28 Dec and Thu 31 Dec 2026, sent by text
+    // rather than ordered through the hub ("yoghurt & granola" = Yoghurt).
+    {
+      key: "order_fix_essendon_cans_2026_12_28",
+      category: "cans",
+      placedBy: "Kitchen (Grab n Go sent by text)",
+      shopSlug: "essendon",
+      deliveryDate: "2026-12-28",
+      items: [
+        { name: "Oats - Vanilla", quantity: 39 },
+        { name: "Oats - Biscoff", quantity: 31 },
+        { name: "Oats - Nutella", quantity: 27 },
+        { name: "Berry Chia", quantity: 30 },
+        { name: "Mango Chia", quantity: 25 },
+        { name: "Berry Yoghurt", quantity: 20 },
+        { name: "Mango Yoghurt", quantity: 20 },
+      ],
+    },
+    {
+      key: "order_fix_highpoint_cans_2026_12_28",
+      category: "cans",
+      placedBy: "Kitchen (Grab n Go sent by text)",
+      shopSlug: "highpoint",
+      deliveryDate: "2026-12-28",
+      items: [
+        { name: "Oats - Nutella", quantity: 44 },
+        { name: "Berry Chia", quantity: 33 },
+        { name: "Oats - Biscoff", quantity: 30 },
+        { name: "Mango Chia", quantity: 30 },
+        { name: "Oats - Vanilla", quantity: 19 },
+        { name: "Berry Yoghurt", quantity: 20 },
+        { name: "Mango Yoghurt", quantity: 20 },
+      ],
+    },
+    {
+      key: "order_fix_mooneeponds_cans_2026_12_28",
+      category: "cans",
+      placedBy: "Kitchen (Grab n Go sent by text)",
+      shopSlug: "mooneeponds",
+      deliveryDate: "2026-12-28",
+      items: [
+        { name: "Oats - Biscoff", quantity: 17 },
+        { name: "Oats - Vanilla", quantity: 13 },
+        { name: "Oats - Nutella", quantity: 9 },
+        { name: "Mango Chia", quantity: 10 },
+        { name: "Berry Chia", quantity: 10 },
+        { name: "Berry Yoghurt", quantity: 10 },
+        { name: "Mango Yoghurt", quantity: 10 },
+      ],
+    },
+    {
+      key: "order_fix_highpoint_cans_2026_12_31",
+      category: "cans",
+      placedBy: "Kitchen (Grab n Go sent by text)",
+      shopSlug: "highpoint",
+      deliveryDate: "2026-12-31",
+      items: [
+        { name: "Oats - Nutella", quantity: 50 },
+        { name: "Oats - Biscoff", quantity: 30 },
+        { name: "Oats - Vanilla", quantity: 30 },
+        { name: "Berry Chia", quantity: 30 },
+        { name: "Mango Chia", quantity: 30 },
+        { name: "Berry Yoghurt", quantity: 20 },
+        { name: "Mango Yoghurt", quantity: 20 },
+      ],
+    },
+    {
+      key: "order_fix_essendon_cans_2026_12_31",
+      category: "cans",
+      placedBy: "Kitchen (Grab n Go sent by text)",
+      shopSlug: "essendon",
+      deliveryDate: "2026-12-31",
+      items: [
+        { name: "Oats - Nutella", quantity: 30 },
+        { name: "Oats - Vanilla", quantity: 30 },
+        { name: "Oats - Biscoff", quantity: 29 },
+        { name: "Berry Chia", quantity: 30 },
+        { name: "Mango Chia", quantity: 30 },
+        { name: "Berry Yoghurt", quantity: 20 },
+        { name: "Mango Yoghurt", quantity: 20 },
+      ],
+    },
+    {
+      key: "order_fix_mooneeponds_cans_2026_12_31",
+      category: "cans",
+      placedBy: "Kitchen (Grab n Go sent by text)",
+      shopSlug: "mooneeponds",
+      deliveryDate: "2026-12-31",
+      items: [
+        { name: "Oats - Biscoff", quantity: 18 },
+        { name: "Oats - Nutella", quantity: 9 },
+        { name: "Oats - Vanilla", quantity: 5 },
+        { name: "Berry Chia", quantity: 10 },
+        { name: "Mango Chia", quantity: 5 },
+        { name: "Berry Yoghurt", quantity: 4 },
+        { name: "Mango Yoghurt", quantity: 4 },
+      ],
+    },
   ];
   for (const fix of fixes) {
     if (db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(fix.key)) continue;
     const shop = db.prepare("SELECT id FROM users WHERE slug = ?").get(fix.shopSlug);
     if (!shop) continue;
+    try {
     db.transaction(() => {
       let order = db.prepare("SELECT id FROM orders WHERE shop_id = ? AND delivery_date = ?").get(shop.id, fix.deliveryDate);
       if (!order) {
         const r = db
-          .prepare("INSERT INTO orders (shop_id, delivery_date, is_late, placed_by) VALUES (?, ?, 0, 'Invoice correction')")
-          .run(shop.id, fix.deliveryDate);
+          .prepare("INSERT INTO orders (shop_id, delivery_date, is_late, placed_by) VALUES (?, ?, 0, ?)")
+          .run(shop.id, fix.deliveryDate, fix.placedBy || "Invoice correction");
         order = { id: r.lastInsertRowid };
       }
       for (const { name, quantity } of fix.items) {
         const item = db
-          .prepare("SELECT i.id, i.name, i.unit FROM items i JOIN categories c ON c.id = i.category_id WHERE c.slug = 'paper' AND i.name = ?")
-          .get(name);
-        if (!item) throw new Error(`Order fix ${fix.key}: paper item "${name}" not found`);
+          .prepare("SELECT i.id, i.name, i.unit FROM items i JOIN categories c ON c.id = i.category_id WHERE c.slug = ? AND i.name = ?")
+          .get(fix.category, name);
+        if (!item) throw new Error(`Order fix ${fix.key}: ${fix.category} item "${name}" not found`);
         const existing = db.prepare("SELECT id FROM order_items WHERE order_id = ? AND item_id = ?").get(order.id, item.id);
         if (existing) {
           db.prepare("UPDATE order_items SET quantity = quantity + ? WHERE id = ?").run(quantity, existing.id);
@@ -1561,6 +1661,10 @@ function applyOrderFixes() {
       db.prepare("INSERT INTO app_settings (key, value) VALUES (?, ?)").run(fix.key, new Date().toISOString());
     })();
     console.log(`Applied order fix ${fix.key}`);
+    } catch (err) {
+      // One bad fix (e.g. an item renamed since) mustn't block the others.
+      console.error(`Order fix ${fix.key} failed:`, err.message);
+    }
   }
 }
 try {
