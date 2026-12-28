@@ -1672,6 +1672,65 @@ try {
 } catch (err) {
   console.error("Order fixes failed:", err.message);
 }
+// One-off par level changes, each applied once (flagged in app_settings).
+// The same par is set for weekdays and weekends.
+function applyParFixes() {
+  const fixes = [
+    {
+      key: "par_fix_highpoint_food_2026_12_28",
+      shopSlug: "highpoint",
+      pars: [
+      ["Egg & Bacon Muffin", 12],
+      ["Egg & Bacon Wrap", 14],
+      ["Ham Cheese Croissant", 12],
+      ["Ham Cheese Toastie", 12],
+      ["Cheese Toastie", 6],
+      ["Spanakopita", 1],
+      ["Lamb Ragu Toastie", 6],
+      ["Birria Toastie", 6],
+      ["Nonnas Meatball Toastie", 5],
+      ["Chicken Schnitz Toastie", 6],
+      ["Chicken Caesar Wrap", 10],
+      ["Sweet Chilli Chicken Wrap", 10],
+      ["Grilled Chicken & Avo Toastie", 12],
+      ["Mushroom & Cheese Toastie", 4],
+      ["Vegetarian Toastie", 4],
+      ["Carrot Cake", 2],
+      ["Banana Bread Loaf", 3],
+      ["M&M Cookie", 15],
+      ["Choc Chip Cookie", 15],
+      ["Sweet Muffins", 6],
+      ],
+    },
+  ];
+  for (const fix of fixes) {
+    if (db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(fix.key)) continue;
+    const shop = db.prepare("SELECT id FROM users WHERE slug = ?").get(fix.shopSlug);
+    if (!shop) continue;
+    try {
+      db.transaction(() => {
+        const findItem = db.prepare(
+          "SELECT id FROM items WHERE name = ? AND active = 1 AND (shop_id IS NULL OR shop_id = ?)"
+        );
+        const upsert = db.prepare(
+          `INSERT INTO shop_item_pars (shop_id, item_id, par_level, par_level_weekend) VALUES (?, ?, ?, ?)
+           ON CONFLICT(shop_id, item_id) DO UPDATE SET par_level = excluded.par_level, par_level_weekend = excluded.par_level_weekend`
+        );
+        for (const [name, par] of fix.pars) {
+          const item = findItem.get(name, shop.id);
+          if (!item) throw new Error(`item "${name}" not found`);
+          upsert.run(shop.id, item.id, par, par);
+        }
+        db.prepare("INSERT INTO app_settings (key, value) VALUES (?, ?)").run(fix.key, new Date().toISOString());
+      })();
+      console.log(`Applied par fix ${fix.key}`);
+    } catch (err) {
+      console.error(`Par fix ${fix.key} failed:`, err.message);
+    }
+  }
+}
+applyParFixes();
+
 try {
   if (require("./delre").applyEssendonList(db)) console.log("Applied Essendon Del Re list");
 } catch (err) {
