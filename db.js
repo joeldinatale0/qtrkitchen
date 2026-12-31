@@ -1702,6 +1702,11 @@ function applyParFixes() {
       ["Sweet Muffins", 6],
       ],
     },
+    {
+      key: "par_fix_highpoint_ham_cheese_toastie_14",
+      shopSlug: "highpoint",
+      pars: [["Ham Cheese Toastie", 14]],
+    },
   ];
   for (const fix of fixes) {
     if (db.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(fix.key)) continue;
